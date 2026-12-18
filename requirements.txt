@@ -3,3 +3,12 @@ google-genai
 rdkit
 pillow
 python-pptx
+gspread
+google-auth
+mammoth
+pypdf
+
+openpyxl
+pypdfium2
+gTTS>=2.5
+mutagen>=1.47

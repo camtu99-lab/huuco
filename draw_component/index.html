@@ -1,0 +1,882 @@
+<!DOCTYPE html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>ChemOrg – Vẽ công thức cấu tạo</title>
+<style>
+:root{--acc:#00a7b5;--acc2:#05d1d0;--bg:rgba(8,42,58,.62);--bd:rgba(5,209,208,.38);--btn:#0a2c3c;--btnh:#124760;--tx:#d9edf5;--mut:#8dc0d3;--err:#ff7088;--warn:#ffc765;--ok:#4ee0b4}
+body.light{--bg:#eef8fa;--bd:#bcdcec;--btn:#fff;--btnh:#dff3f6;--tx:#163240;--mut:#5d8590;--err:#c0213b;--warn:#9a6200;--ok:#08805f}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:transparent}
+body{font-family:"Segoe UI",Arial,Helvetica,sans-serif;color:var(--tx);-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;font-size:14px}
+#app{padding:2px 1px 6px}
+.tbar{background:var(--bg);border:1px solid var(--bd);border-radius:14px;padding:8px 8px 4px}
+.row{display:flex;flex-wrap:wrap;align-items:flex-end;gap:6px 14px;margin-bottom:6px}
+.grp{display:flex;flex-direction:column;gap:3px;min-width:0}
+.grp>small{font-size:11px;letter-spacing:.02em;color:var(--mut);font-weight:600;text-transform:uppercase;padding-left:2px}
+.btns{display:flex;flex-wrap:wrap;gap:4px}
+.sp{flex:1 1 auto}
+button{font:inherit;color:inherit}
+.b{min-width:42px;height:42px;padding:0 9px;border-radius:11px;border:1px solid var(--bd);background:var(--btn);color:var(--tx);font-size:15px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;touch-action:manipulation;line-height:1}
+.b:hover{background:var(--btnh)}
+.b:active{transform:scale(.96)}
+.b.on{background:var(--acc);border-color:var(--acc2);color:#fff;box-shadow:0 0 0 2px rgba(5,209,208,.28)}
+.b:disabled{opacity:.38;cursor:default}
+.b svg{width:27px;height:27px;stroke:currentColor;fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.b sub{font-size:.72em;vertical-align:baseline;position:relative;top:.28em}
+.b.w{padding:0 11px}
+.b.mini{height:34px;min-width:34px;font-size:12.5px;padding:0 8px;border-radius:9px}
+.b.danger{border-color:rgba(255,112,136,.55)}
+.seg{display:inline-flex;border-radius:11px;overflow:hidden;border:1px solid var(--bd)}
+.seg .b{border:0;border-radius:0;height:42px}
+.seg .b+.b{border-left:1px solid var(--bd)}
+.hint{font-size:12.5px;color:var(--mut);margin:3px 2px 7px;min-height:17px}
+.cvw{position:relative;border-radius:14px;overflow:hidden;border:2px solid var(--acc);background:#fff;box-shadow:0 0 0 3px rgba(0,167,181,.16)}
+#cv{display:block;width:100%;height:var(--cvh,440px);touch-action:none;cursor:crosshair;background-color:#fff;background-image:radial-gradient(circle,#d6e6ea 1.1px,transparent 1.3px);background-size:20px 20px}
+#cv.mv{cursor:grab}#cv.er{cursor:cell}
+.zm{position:absolute;right:8px;top:8px;display:flex;flex-direction:column;gap:5px}
+.zm .b{background:rgba(255,255,255,.95);color:#0b3a46;border-color:#9fd6dc;min-width:36px;height:36px;padding:0;font-size:19px}
+.zm .b:hover{background:#e3f6f8}
+.info{margin:8px 2px 0;display:flex;flex-wrap:wrap;gap:4px 18px;font-size:14px}
+.info b{color:var(--acc2);font-weight:600;margin-right:6px}
+.info span{color:var(--tx)}
+.info .v{font-weight:700;font-size:15.5px;color:#fff}
+body.light .info .v{color:#0b3a46}
+#msg{margin:7px 2px 0;min-height:20px;font-size:14px;line-height:1.35}
+#msg .e{color:var(--err);font-weight:700}
+#msg .w{color:var(--warn);font-weight:600}
+#msg .o{color:var(--ok);font-weight:600}
+#msg div{margin-bottom:2px}
+.dl{margin-top:9px;background:var(--bg);border:1px solid var(--bd);border-radius:14px;padding:8px}
+.dl>small{display:block;font-size:11px;color:var(--mut);font-weight:600;text-transform:uppercase;margin:0 2px 5px;letter-spacing:.02em}
+.dl .btns .b{flex:1 1 140px;font-size:13.5px;height:44px}
+.go{margin-top:9px;width:100%;height:52px;border-radius:14px;border:0;background:linear-gradient(90deg,#00a7b5,#05d1d0);color:#fff;font-size:17px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:9px;box-shadow:0 .4rem 1.1rem rgba(0,167,181,.35);touch-action:manipulation}
+.go:hover{filter:brightness(1.07)}.go:active{transform:scale(.99)}
+.go svg{width:23px;height:23px;stroke:#fff;fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.go.busy{opacity:.7;pointer-events:none}
+@media(max-width:560px){:root{--cvh:370px}.b{min-width:40px;height:44px}.row{gap:6px 10px}.grp>small{font-size:10.5px}}
+</style></head><body>
+<div id="app">
+  <div class="tbar" id="tbar"></div>
+  <div class="hint" id="hint"></div>
+  <div class="cvw"><svg id="cv" xmlns="http://www.w3.org/2000/svg"><g id="w"></g></svg>
+    <div class="zm"><button class="b" id="zin" type="button" aria-label="+">+</button><button class="b" id="zout" type="button" aria-label="−">−</button></div></div>
+  <div class="info" id="info"></div>
+  <div id="msg" aria-live="polite"></div>
+  <div class="dl"><small data-t="dlTitle"></small><div class="btns">
+    <button class="b" type="button" id="dlw"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 20h16"/></svg><span data-t="dlPngW"></span></button>
+    <button class="b" type="button" id="dlt"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 20h16"/></svg><span data-t="dlPngT"></span></button>
+    <button class="b" type="button" id="dls"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 20h16"/></svg><span data-t="dlSvg"></span></button></div></div>
+  <button class="go" id="go" type="button"><svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.4"/><circle cx="18" cy="6" r="2.4"/><circle cx="18" cy="18" r="2.4"/><path d="M8.2 11l7.6-3.8M8.2 13l7.6 3.8"/></svg><span data-t="analyze"></span></button>
+</div>
+<script>
+(() => {
+"use strict";
+/* ============ Giao thức thành phần Streamlit (viết tay, không cần npm) ============ */
+const send = (type, extra) => window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: "streamlit:" + type }, extra || {}), "*");
+const $ = id => document.getElementById(id);
+
+/* ============ Chuỗi giao diện (tiếng Việt mặc định; Python ghi đè theo i18n.py) ============ */
+const T0 = {
+  sel: "Chọn / kéo", erase: "Tẩy", undo: "Hoàn tác", redo: "Làm lại", center: "Căn giữa", clear: "Xóa hết", delSel: "Xóa phần chọn",
+  mSGK: "SGK", mSkel: "Khung xương", gView: "Hiển thị", gEdit: "Thao tác",
+  gBond: "Liên kết", b1: "Liên kết đơn", b2: "Liên kết đôi", b3: "Liên kết ba",
+  gTpl: "Mẫu dựng sẵn", benz: "Vòng benzen", cyc6: "Vòng xiclohexan", cyc5: "Vòng 5 cạnh",
+  acet: "Axetilen CH≡CH", ethy: "Etilen CH2=CH2", etan: "Etan CH3-CH3",
+  benzKek: "3 nối đôi xen kẽ", benzCirc: "Vòng tròn ở giữa",
+  gAtom: "Nguyên tử", gGroup: "Nhóm chức", tapTitle: "Chạm vào nguyên tử", tapAttach: "Gắn thêm", tapChange: "Đổi loại",
+  hint_sel: "Kéo nguyên tử để di chuyển. Kéo trên nền trống để chọn nhiều nguyên tử, chạm đúp để chọn cả phân tử rồi kéo đi.",
+  hint_erase: "Chạm hoặc lướt qua nguyên tử, liên kết để xóa.",
+  hint_bond: "Chạm vào liên kết đã vẽ để đổi đơn → đôi → ba. Chạm nguyên tử để nối dài, kéo từ nguyên tử đến nguyên tử khác để nối.",
+  hint_atom: "Chạm chỗ trống để đặt nguyên tử, chạm vào nguyên tử để gắn thêm (hoặc đổi loại nếu chọn \"Đổi loại\").",
+  hint_group: "Chạm vào nguyên tử để gắn nhóm chức, hoặc chạm chỗ trống để đặt riêng.",
+  hint_tpl: "Chạm vào khung vẽ để đặt mẫu, hoặc chạm vào một nguyên tử để gắn mẫu vào đó.",
+  cond: "Công thức thu gọn", molf: "Công thức phân tử", emptyInfo: "Chưa có hình vẽ",
+  errVal: "Nguyên tử {el} có {n} liên kết, vượt hóa trị {max} của {el}.",
+  errMore: "… và {k} nguyên tử sai khác.", okVal: "Hóa trị hợp lệ ✓",
+  warnOpen: "Còn một đầu nối bỏ ngỏ: nhóm –COO– hoặc –NO2 chưa gắn vào nguyên tử nào.",
+  warnFrag: "Hình vẽ có {n} phần rời nhau. Hãy nối lại hoặc xóa bớt để phân tích từng chất.",
+  dlTitle: "Tải hình vẽ", dlPngW: "PNG nền trắng (300 DPI)", dlPngT: "PNG nền trong suốt", dlSvg: "SVG (vector)",
+  analyze: "Phân tích cấu trúc trên ChemOrg", needFix: "Hãy sửa nguyên tử khoanh đỏ trước khi phân tích.", needDraw: "Hãy vẽ công thức trước.",
+  sent: "Đã gửi sang ChemOrg, kết quả hiện ở khung bên cạnh…", dlFail: "Không tải được tệp, hãy thử lại."
+};
+let T = Object.assign({}, T0);
+const fmt = (s, o) => s.replace(/\{(\w+)\}/g, (_, k) => o[k]);
+
+/* ============ Hằng số hóa học / hình học ============ */
+const L = 60, FS = 18, SUBFS = 12, INK = "#111111", FONT = "Arial, Helvetica, 'Liberation Sans', sans-serif";
+const MAXV = { C: 4, H: 1, O: 2, N: 3, Cl: 1, Br: 1 };
+const H3 = Math.sqrt(3) / 2 * L;   // 34.64: chiều cao của bước zigzag 120°
+
+/* Nhóm chức / mẫu mạch: tọa độ cục bộ, nguyên tử đầu tiên là chỗ nối vào, trục +x hướng ra xa nguyên tử chủ */
+const GROUPS = {
+  OH:   { atoms: [{ el: "O", x: 0, y: 0 }], bonds: [] },
+  CHO:  { atoms: [{ el: "C", x: 0, y: 0 }, { el: "O", x: L / 2, y: -H3 }], bonds: [[0, 1, 2]] },
+  COOH: { atoms: [{ el: "C", x: 0, y: 0 }, { el: "O", x: L / 2, y: -H3 }, { el: "O", x: L / 2, y: H3 }], bonds: [[0, 1, 2], [0, 2, 1]] },
+  COO:  { atoms: [{ el: "C", x: 0, y: 0 }, { el: "O", x: L / 2, y: -H3 }, { el: "O", x: L / 2, y: H3, h: 0, open: true }], bonds: [[0, 1, 2], [0, 2, 1]] },
+  NH2:  { atoms: [{ el: "N", x: 0, y: 0 }], bonds: [] },
+  NO2:  { atoms: [{ el: "N", x: 0, y: 0, chg: 1, h: 0, open: true }, { el: "O", x: L / 2, y: -H3 }, { el: "O", x: L / 2, y: H3, chg: -1 }], bonds: [[0, 1, 2], [0, 2, 1]] },
+  CH3:  { atoms: [{ el: "C", x: 0, y: 0 }], bonds: [] },
+  C2H5: { atoms: [{ el: "C", x: 0, y: 0 }, { el: "C", x: L / 2, y: H3 }], bonds: [[0, 1, 1]] },
+  c2h2: { atoms: [{ el: "C", x: 0, y: 0 }, { el: "C", x: L, y: 0 }], bonds: [[0, 1, 3]], cx: L / 2, cy: 0 },
+  c2h4: { atoms: [{ el: "C", x: 0, y: 0 }, { el: "C", x: L / 2, y: H3 }], bonds: [[0, 1, 2]], cx: L / 4, cy: H3 / 2 },
+  c2h6: { atoms: [{ el: "C", x: 0, y: 0 }, { el: "C", x: L / 2, y: H3 }], bonds: [[0, 1, 1]], cx: L / 4, cy: H3 / 2 }
+};
+const GROUP_BTN = [["OH", "–OH"], ["CHO", "–CHO"], ["COOH", "–COOH"], ["COO", "–COO–"], ["NH2", "–NH<sub>2</sub>"], ["NO2", "–NO<sub>2</sub>"], ["CH3", "–CH<sub>3</sub>"], ["C2H5", "–C<sub>2</sub>H<sub>5</sub>"]];
+const ATOM_BTN = [["C", "C"], ["H", "H"], ["O", "O"], ["N", "N"], ["Cl", "Cl"], ["Br", "Br"]];
+
+/* ============ Trạng thái ============ */
+let S = { atoms: [], bonds: [], nid: 1 };
+let G = null;                       // đồ thị dẫn xuất (bảng tra, tổng bậc liên kết, vòng...) dựng lại sau mỗi thay đổi
+let sel = new Set();
+let view = { s: 1, x: 0, y: 0 };
+let tool = "b1", dmode = "sgk", benzStyle = "kek", tapMode = "attach";
+const undoS = [], redoS = [];
+let ov = "";                        // lớp phủ tạm (xem trước liên kết, khung chọn)
+let sid = "", inited = false, lastSent = "";
+
+const snap = () => JSON.stringify({ atoms: S.atoms, bonds: S.bonds, nid: S.nid });
+const other = (b, id) => b.a === id ? b.b : b.a;
+const maxV = a => { let v = MAXV[a.el]; if (a.el === "N" || a.el === "O") v += (a.chg || 0); return v; };
+const autoH = a => a.el === "H" ? 0 : a.h != null ? a.h : Math.max(0, maxV(a) - G.sum.get(a.id));
+const nbrs = id => G.inc.get(id).map(b => G.m.get(other(b, id)));
+const bondBetween = (a, b) => S.bonds.find(x => (x.a === a && x.b === b) || (x.a === b && x.b === a));
+
+function build() {
+  const m = new Map(), inc = new Map(), sum = new Map();
+  for (const a of S.atoms) { m.set(a.id, a); inc.set(a.id, []); }
+  for (const b of S.bonds) { inc.get(b.a).push(b); inc.get(b.b).push(b); }
+  for (const a of S.atoms) { let s = 0; for (const b of inc.get(a.id)) s += b.o; sum.set(a.id, s); }
+  G = { m, inc, sum };
+  G.rings = findRings();
+  G.ringAtoms = new Set(); G.ringsOfBond = new Map();
+  for (const r of G.rings) {
+    r.forEach(id => G.ringAtoms.add(id));
+    for (let i = 0; i < r.length; i++) {
+      const k = bkey(r[i], r[(i + 1) % r.length]);
+      if (!G.ringsOfBond.has(k) || G.ringsOfBond.get(k).length > r.length) G.ringsOfBond.set(k, r);
+    }
+  }
+  /* nhóm –NO2 thu gọn khi ở chế độ SGK: ẩn 2 nguyên tử O, nhãn "NO2" ngay tại N */
+  G.hidden = new Set(); G.nitro = new Set();
+  if (dmode === "sgk") for (const a of S.atoms) {
+    if (a.el === "N" && (a.chg || 0) === 1) {
+      const ns = G.inc.get(a.id).map(b => ({ b, n: G.m.get(other(b, a.id)) }));
+      const leaves = ns.filter(x => x.n.el === "O" && G.inc.get(x.n.id).length === 1);
+      if (leaves.length === 2 && ns.length === 3 && leaves.some(x => x.b.o === 2) && leaves.some(x => x.b.o === 1 && (x.n.chg || 0) === -1)) {
+        G.nitro.add(a.id); leaves.forEach(x => G.hidden.add(x.n.id));
+      }
+    }
+  }
+  G.lab = new Map();
+  for (const a of S.atoms) if (!G.hidden.has(a.id)) { const li = labelInfo(a); if (li) G.lab.set(a.id, li); }
+  /* kiểm tra hóa trị */
+  G.bad = []; G.open = [];
+  for (const a of S.atoms) {
+    const s = G.sum.get(a.id), mv = maxV(a);
+    if (s > mv) G.bad.push(a);
+    else if (a.open && s < mv) G.open.push(a);
+  }
+  G.frags = components();
+}
+const bkey = (a, b) => a < b ? a + "_" + b : b + "_" + a;
+
+function findRings() {
+  const rings = [], seen = new Set();
+  if (S.bonds.length < 3) return rings;
+  const adj = new Map();
+  for (const b of S.bonds) { (adj.get(b.a) || adj.set(b.a, []).get(b.a)).push([b.b, b]); (adj.get(b.b) || adj.set(b.b, []).get(b.b)).push([b.a, b]); }
+  for (const b of S.bonds) {
+    const prev = new Map([[b.a, null]]); const q = [[b.a, 0]]; let found = false;
+    while (q.length && !found) {
+      const [u, d] = q.shift(); if (d >= 8) continue;
+      for (const [v, bb] of adj.get(u) || []) {
+        if (bb === b || prev.has(v)) continue;
+        prev.set(v, u);
+        if (v === b.b) { found = true; break; }
+        q.push([v, d + 1]);
+      }
+    }
+    if (!found) continue;
+    const path = []; let c = b.b; while (c != null) { path.push(c); c = prev.get(c); }
+    const key = path.slice().sort((x, y) => x - y).join(",");
+    if (!seen.has(key)) { seen.add(key); rings.push(path); }
+  }
+  return rings;
+}
+function components() {
+  const seen = new Set(), comps = [];
+  for (const a of S.atoms) {
+    if (seen.has(a.id)) continue;
+    const c = [], st = [a.id]; seen.add(a.id);
+    while (st.length) { const u = st.pop(); c.push(u); for (const b of G.inc.get(u)) { const v = other(b, u); if (!seen.has(v)) { seen.add(v); st.push(v); } } }
+    comps.push(c);
+  }
+  return comps;
+}
+
+/* ============ Đo chữ, nhãn nguyên tử ============ */
+const mctx = document.createElement("canvas").getContext("2d");
+const tw = (s, size) => { mctx.font = size + "px Arial, Helvetica, sans-serif"; return mctx.measureText(s).width; };
+
+function labelInfo(a) {
+  const el = a.el, deg = G.inc.get(a.id).length, h = autoH(a), chg = a.chg || 0;
+  let show;
+  if (el !== "C") show = true;
+  else if (dmode === "sgk") show = !G.ringAtoms.has(a.id) || deg === 0;
+  else show = deg === 0;
+  if (!show) return null;
+  const ns = nbrs(a.id); let sdx = 0; for (const n of ns) sdx += n.x - a.x;
+  let segs = [];
+  if (G.nitro && G.nitro.has(a.id)) {
+    const flip = sdx > 8;
+    segs = flip ? [["O", 0], ["2", 1], ["N", 0]] : [["N", 0], ["O", 0], ["2", 1]];
+  } else {
+    const hs = h > 0 ? [["H", 0]].concat(h > 1 ? [[String(h), 1]] : []) : [];
+    const flip = h > 0 && el !== "C" && (deg === 0 ? (el === "O" || el === "Cl" || el === "Br") : sdx > 8);
+    const sup = chg ? [[(Math.abs(chg) > 1 ? Math.abs(chg) : "") + (chg > 0 ? "+" : "−"), 2]] : [];
+    segs = flip ? hs.concat([[el, 0]], sup) : [[el, 0]].concat(hs, sup);
+  }
+  let x = 0, out = [], mainIdx = segs.findIndex(s => s[0] === (G.nitro && G.nitro.has(a.id) ? "N" : el) && s[1] === 0);
+  for (const [t, k] of segs) { const w = tw(t, k === 1 || k === 2 ? SUBFS : FS); out.push({ t, k, x, w }); x += w; }
+  const mw = out[mainIdx].w, off = out[mainIdx].x + mw / 2;
+  out.forEach(o => o.x -= off);
+  return { segs: out, x0: out[0].x, x1: out[out.length - 1].x + out[out.length - 1].w };
+}
+
+/* ============ Hình học: góc trống, đặt nguyên tử / mẫu ============ */
+function minDistTo(x, y, skip) { let m = 1e9; for (const a of S.atoms) { if (skip && skip.has(a.id)) continue; const d = Math.hypot(a.x - x, a.y - y); if (d < m) m = d; } return m; }
+
+function freeAngle(a, order) {
+  const ns = nbrs(a.id);
+  if (!ns.length) return -Math.PI / 6;
+  const angs = ns.map(n => Math.atan2(n.y - a.y, n.x - a.x));
+  if (ns.length === 1) {
+    const lin = G.inc.get(a.id).some(b => b.o === 3) || order === 3;
+    if (lin) return angs[0] + Math.PI;
+    const c = [angs[0] + 2 * Math.PI / 3, angs[0] - 2 * Math.PI / 3], n = ns[0];
+    const others = nbrs(n.id).filter(x => x.id !== a.id);
+    let pick = Math.abs(Math.sin(c[0])) <= Math.abs(Math.sin(c[1])) + 1e-6 ? c[0] : c[1];
+    if (others.length) {
+      const m = others[0], cr = (a.x - n.x) * (m.y - n.y) - (a.y - n.y) * (m.x - n.x);
+      for (const ang of c) { const px = a.x + Math.cos(ang), py = a.y + Math.sin(ang), c2 = (a.x - n.x) * (py - n.y) - (a.y - n.y) * (px - n.x); if (cr * c2 < 0) { pick = ang; break; } }
+    }
+    const alt = pick === c[0] ? c[1] : c[0], ok = ang => minDistTo(a.x + L * Math.cos(ang), a.y + L * Math.sin(ang), new Set([a.id])) > L * .6;
+    return ok(pick) || !ok(alt) ? pick : alt;
+  }
+  const s = angs.slice().sort((x, y) => x - y);
+  let best = -1, mid = 0;
+  for (let i = 0; i < s.length; i++) { const nx = i + 1 < s.length ? s[i + 1] : s[0] + 2 * Math.PI, g = nx - s[i]; if (g > best) { best = g; mid = s[i] + g / 2; } }
+  return mid;
+}
+
+function newAtom(el, x, y, extra) { const a = Object.assign({ id: S.nid++, el, x, y }, extra || {}); S.atoms.push(a); return a; }
+function newBond(a, b, o, extra) { if (a === b) return null; const ex = bondBetween(a, b); if (ex) { ex.o = o; return ex; } const bd = Object.assign({ id: S.nid++, a, b, o }, extra || {}); S.bonds.push(bd); return bd; }
+
+function placeGroup(def, host, p) {
+  let ox, oy, ang = 0;
+  if (host) { ang = freeAngle(host, 1); ox = host.x + L * Math.cos(ang); oy = host.y + L * Math.sin(ang); }
+  else { ox = p.x - (def.cx || 0); oy = p.y - (def.cy || 0); }
+  const c = Math.cos(ang), s = Math.sin(ang), skip = host ? new Set([host.id]) : null;
+  let best = null;
+  for (const fl of [1, -1]) {
+    const pts = def.atoms.map(a => ({ x: ox + a.x * c - a.y * fl * s, y: oy + a.x * s + a.y * fl * c }));
+    const sc = Math.min.apply(null, pts.map(q => minDistTo(q.x, q.y, skip)));
+    if (!best || sc > best.sc + 1) best = { pts, sc };
+  }
+  const ids = def.atoms.map((a, i) => {
+    const ex = {}; if (a.chg) ex.chg = a.chg; if (a.h != null) ex.h = a.h; if (a.open) ex.open = true;
+    return newAtom(a.el, best.pts[i].x, best.pts[i].y, ex).id;
+  });
+  for (const [i, j, o] of def.bonds) newBond(ids[i], ids[j], o);
+  if (host) newBond(host.id, ids[0], 1);
+  return ids;
+}
+
+function placeRing(n, kind, host, p) {
+  const R = L / (2 * Math.sin(Math.PI / n));
+  let cx, cy, a0;
+  if (host) { const d = freeAngle(host, 1); cx = host.x + (L + R) * Math.cos(d); cy = host.y + (L + R) * Math.sin(d); a0 = d + Math.PI; }
+  else { cx = p.x; cy = p.y; a0 = -Math.PI / 2; }
+  const ids = [];
+  for (let k = 0; k < n; k++) { const t = a0 + 2 * Math.PI * k / n; ids.push(newAtom("C", cx + R * Math.cos(t), cy + R * Math.sin(t)).id); }
+  const rid = S.nid++;
+  for (let k = 0; k < n; k++) {
+    const arom = kind === "benz";
+    newBond(ids[k], ids[(k + 1) % n], arom && k % 2 === 0 ? 2 : 1, arom && benzStyle === "circ" ? { ar: rid } : null);
+  }
+  if (host) newBond(host.id, ids[0], 1);
+  return ids;
+}
+
+/* ============ Hit test ============ */
+function hitTest(p) {
+  const r = 15 / view.s; let best = null, bd = 1e9;
+  for (const a of S.atoms) {
+    if (G.hidden.has(a.id)) continue;
+    const li = G.lab.get(a.id); let d = Math.hypot(a.x - p.x, a.y - p.y), inside = d < r;
+    if (li) inside = p.x >= a.x + li.x0 - 2 && p.x <= a.x + li.x1 + 2 && Math.abs(p.y - a.y) <= 13;
+    if (inside && d < bd) { bd = d; best = a; }
+  }
+  if (best) return { atom: best };
+  let bb = null, bdd = 10 / view.s + 1;
+  for (const b of S.bonds) {
+    const A = G.m.get(b.a), B = G.m.get(b.b); if (G.hidden.has(A.id) || G.hidden.has(B.id)) continue;
+    const dx = B.x - A.x, dy = B.y - A.y, l2 = dx * dx + dy * dy || 1;
+    let t = ((p.x - A.x) * dx + (p.y - A.y) * dy) / l2; t = Math.max(0, Math.min(1, t));
+    const d = Math.hypot(A.x + t * dx - p.x, A.y + t * dy - p.y);
+    if (d < bdd) { bdd = d; bb = b; }
+  }
+  return bb ? { bond: bb } : {};
+}
+
+/* ============ Vẽ SVG ============ */
+const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const n2 = v => Math.round(v * 100) / 100;
+
+function clipDist(a, px, py, dx, dy) {
+  const li = G.lab.get(a.id); if (!li) return 0;
+  const x0 = li.x0 - 3, x1 = li.x1 + 3, y0 = -12, y1 = 12, rx = px - a.x, ry = py - a.y;
+  let t = 1e9;
+  if (dx > 1e-9) t = Math.min(t, (x1 - rx) / dx); else if (dx < -1e-9) t = Math.min(t, (x0 - rx) / dx);
+  if (dy > 1e-9) t = Math.min(t, (y1 - ry) / dy); else if (dy < -1e-9) t = Math.min(t, (y0 - ry) / dy);
+  return Math.max(0, t);
+}
+function seg(A, B, ox, oy, shrink) {
+  /* đường song song cách trục (ox,oy), cắt theo khung nhãn của hai đầu, co thêm `shrink` mỗi đầu */
+  let px = A.x + ox, py = A.y + oy, qx = B.x + ox, qy = B.y + oy;
+  const dx = qx - px, dy = qy - py, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
+  const t1 = clipDist(A, px, py, ux, uy) + shrink, t2 = clipDist(B, qx, qy, -ux, -uy) + shrink;
+  if (t1 + t2 >= len - 1) return "";
+  return `<line x1="${n2(px + ux * t1)}" y1="${n2(py + uy * t1)}" x2="${n2(qx - ux * t2)}" y2="${n2(qy - uy * t2)}"/>`;
+}
+function circleRings() {
+  const cnt = new Map(), atoms = new Map();
+  for (const b of S.bonds) if (b.ar) { cnt.set(b.ar, (cnt.get(b.ar) || 0) + 1); (atoms.get(b.ar) || atoms.set(b.ar, new Set()).get(b.ar)).add(b.a).add(b.b); }
+  const out = new Map();
+  for (const [rid, n] of cnt) { const as = atoms.get(rid); if (n >= 5 && as.size === n) out.set(rid, [...as].map(id => G.m.get(id))); }
+  return out;
+}
+
+function drawing(edit) {
+  let s = "";
+  const circ = circleRings();
+  if (edit) {
+    for (const id of sel) { const a = G.m.get(id); if (a && !G.hidden.has(id)) s += `<circle cx="${n2(a.x)}" cy="${n2(a.y)}" r="17" fill="rgba(0,167,181,.16)" stroke="#00a7b5" stroke-width="1.6" stroke-dasharray="4 3"/>`; }
+    for (const a of G.bad) s += `<circle cx="${n2(a.x)}" cy="${n2(a.y)}" r="${G.lab.has(a.id) ? 19 : 15}" fill="rgba(239,68,68,.16)" stroke="#e11d48" stroke-width="2.8"/>`;
+  }
+  s += `<g stroke="${INK}" stroke-width="2.2" stroke-linecap="round" fill="none">`;
+  for (const b of S.bonds) {
+    const A = G.m.get(b.a), B = G.m.get(b.b);
+    if (G.hidden.has(A.id) || G.hidden.has(B.id)) continue;
+    const dx = B.x - A.x, dy = B.y - A.y, len = Math.hypot(dx, dy) || 1, nx = -dy / len, ny = dx / len;
+    const isCirc = b.ar && circ.has(b.ar);
+    const o = isCirc ? 1 : b.o;
+    if (o === 1) s += seg(A, B, 0, 0, 0);
+    else if (o === 3) s += seg(A, B, 0, 0, 0) + seg(A, B, nx * 5.2, ny * 5.2, 0) + seg(A, B, -nx * 5.2, -ny * 5.2, 0);
+    else {
+      const ring = G.ringsOfBond.get(bkey(b.a, b.b));
+      if (ring) {
+        let cx = 0, cy = 0; for (const id of ring) { cx += G.m.get(id).x; cy += G.m.get(id).y; } cx /= ring.length; cy /= ring.length;
+        const sg = ((cx - A.x) * nx + (cy - A.y) * ny) >= 0 ? 1 : -1;
+        s += seg(A, B, 0, 0, 0) + seg(A, B, nx * 6.2 * sg, ny * 6.2 * sg, len * .14);
+      } else s += seg(A, B, nx * 3.5, ny * 3.5, 0) + seg(A, B, -nx * 3.5, -ny * 3.5, 0);
+    }
+  }
+  for (const [, as] of circ) {
+    let cx = 0, cy = 0; as.forEach(a => { cx += a.x; cy += a.y; }); cx /= as.length; cy /= as.length;
+    const R = Math.hypot(as[0].x - cx, as[0].y - cy);
+    s += `<circle cx="${n2(cx)}" cy="${n2(cy)}" r="${n2(R * .6)}"/>`;
+  }
+  s += "</g>";
+  /* nhãn */
+  for (const a of S.atoms) {
+    const li = G.lab.get(a.id); if (!li) continue;
+    for (const g of li.segs) {
+      const size = g.k ? SUBFS : FS, dy = g.k === 1 ? 5 : g.k === 2 ? -6 : 0;
+      s += `<text x="${n2(a.x + g.x)}" y="${n2(a.y + 6.4 + dy)}" font-family="${FONT}" font-size="${size}" fill="${INK}">${esc(g.t)}</text>`;
+    }
+  }
+  if (edit) {
+    for (const a of G.open) {   // đầu nối còn bỏ ngỏ
+      const ns = nbrs(a.id); let ang = 0;
+      if (ns.length) ang = freeAngle(a, 1);
+      const li = G.lab.get(a.id), r0 = li ? 14 : 4;
+      s += `<line x1="${n2(a.x + r0 * Math.cos(ang))}" y1="${n2(a.y + r0 * Math.sin(ang))}" x2="${n2(a.x + (r0 + 20) * Math.cos(ang))}" y2="${n2(a.y + (r0 + 20) * Math.sin(ang))}" stroke="#d97706" stroke-width="2.4" stroke-dasharray="4 3" stroke-linecap="round"/>`;
+    }
+    s += ov;
+  }
+  return s;
+}
+function bbox() {
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (const a of S.atoms) {
+    if (G.hidden.has(a.id)) continue;
+    const li = G.lab.get(a.id), l = li ? li.x0 - 3 : -3, r = li ? li.x1 + 3 : 3, t = li ? 12 : 3;
+    x0 = Math.min(x0, a.x + l); x1 = Math.max(x1, a.x + r); y0 = Math.min(y0, a.y - t); y1 = Math.max(y1, a.y + t);
+  }
+  for (const [, as] of circleRings()) as.forEach(a => { x0 = Math.min(x0, a.x - 4); });
+  return S.atoms.length ? { x0, y0, x1, y1 } : null;
+}
+function svgString(withBg, pxScale) {
+  const bb = bbox(); if (!bb) return null;
+  const pad = 26, x = bb.x0 - pad, y = bb.y0 - pad, w = bb.x1 - bb.x0 + 2 * pad, h = bb.y1 - bb.y0 + 2 * pad;
+  const W = Math.round(w * (pxScale || 1)), H = Math.round(h * (pxScale || 1));
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="${n2(x)} ${n2(y)} ${n2(w)} ${n2(h)}">` +
+    (withBg ? `<rect x="${n2(x)}" y="${n2(y)}" width="${n2(w)}" height="${n2(h)}" fill="#ffffff"/>` : "") + drawing(false) + "</svg>";
+}
+
+/* ============ SMILES, công thức phân tử, công thức thu gọn ============ */
+function atomStr(a) {
+  const el = a.el, ch = a.chg || 0, sum = G.sum.get(a.id);
+  if (el === "H") return "[H]";
+  const defH = Math.max(0, MAXV[el] - sum), h = autoH(a);
+  if (!ch && h === defH) return el;
+  return "[" + el + (h ? "H" + (h > 1 ? h : "") : "") + (ch > 0 ? "+" + (ch > 1 ? ch : "") : ch < 0 ? "-" + (ch < -1 ? -ch : "") : "") + "]";
+}
+function toSMILES() {
+  if (!S.atoms.length) return "";
+  const seen = new Set(), used = new Set(), kids = new Map(), closes = [];
+  const parts = [];
+  for (const root of S.atoms) {
+    if (seen.has(root.id)) continue;
+    closes.length = 0;
+    const dfs = (u, pb) => {
+      seen.add(u); kids.set(u, []);
+      for (const b of G.inc.get(u)) {
+        if (b === pb || used.has(b)) continue;
+        const v = other(b, u); used.add(b);
+        if (!seen.has(v)) { kids.get(u).push({ b, v }); dfs(v, b); }
+        else closes.push({ b, u, v });
+      }
+    };
+    dfs(root.id, null);
+    const size = new Map(); const sz = u => { if (size.has(u)) return size.get(u); let n = 1; for (const k of kids.get(u)) n += sz(k.v); size.set(u, n); return n; };
+    sz(root.id);
+    const dig = new Map(); let num = 0;
+    const sym = o => o === 2 ? "=" : o === 3 ? "#" : "";
+    for (const c of closes) {
+      num++; const t = num > 9 ? "%" + num : String(num);
+      (dig.get(c.v) || dig.set(c.v, []).get(c.v)).push(sym(c.b.o) + t);   // ancestor v mở vòng, mang ký hiệu liên kết
+      (dig.get(c.u) || dig.set(c.u, []).get(c.u)).push(t);
+    }
+    const emit = (u, vb) => {
+      let s = (vb ? sym(vb.o) : "") + atomStr(G.m.get(u)) + (dig.get(u) || []).join("");
+      const ks = kids.get(u).slice().sort((x, y) => size.get(x.v) - size.get(y.v));
+      ks.forEach((k, i) => { const p = emit(k.v, k.b); s += i < ks.length - 1 ? "(" + p + ")" : p; });
+      return s;
+    };
+    parts.push(emit(root.id, null));
+  }
+  return parts.join(".");
+}
+function molFormula() {
+  const c = {};
+  for (const a of S.atoms) { c[a.el] = (c[a.el] || 0) + 1; if (a.el !== "H") c.H = (c.H || 0) + autoH(a); }
+  const keys = Object.keys(c).filter(k => c[k] > 0);
+  const order = keys.includes("C") ? ["C", "H"].concat(keys.filter(k => k !== "C" && k !== "H").sort()) : keys.sort();
+  return order.filter(k => c[k] > 0).map(k => k + (c[k] > 1 ? c[k] : "")).join("");
+}
+function condensed() {
+  if (!S.atoms.length || G.frags.length > 1 || G.rings.length > 1) return null;
+  const hv = id => G.inc.get(id).filter(b => G.m.get(other(b, id)).el !== "H").map(b => ({ b, n: G.m.get(other(b, id)) }));
+  const hc = a => autoH(a) + nbrs(a.id).filter(n => n.el === "H").length;
+  const hs = h => h ? "H" + (h > 1 ? h : "") : "";
+  const ring = G.rings[0] || null, rs = new Set(ring || []);
+  if (ring && ring.some(id => G.m.get(id).el !== "C")) return null;
+  const absorbed = new Set(), extra = new Map();
+  for (const a of S.atoms) {
+    if (a.el === "H" || rs.has(a.id)) continue;
+    const ls = hv(a.id).filter(x => hv(x.n.id).length === 1 && !rs.has(x.n.id));
+    if (a.el === "C" && ls.some(x => x.n.el === "O" && x.b.o === 2)) {
+      let t = ""; const oo = ls.find(x => x.n.el === "O" && x.b.o === 2); absorbed.add(oo.n.id); t += "O";
+      for (const x of ls) { if (x === oo) continue; if ((x.n.el === "O" || x.n.el === "N") && x.b.o === 1 && hc(x.n) > 0) { t += x.n.el + hs(hc(x.n)); absorbed.add(x.n.id); } else if (x.n.el === "Cl" || x.n.el === "Br") { t += x.n.el; absorbed.add(x.n.id); } }
+      extra.set(a.id, t);
+    } else if (a.el === "N" && (a.chg || 0) === 1 && ls.length === 2 && ls.every(x => x.n.el === "O")) { extra.set(a.id, "O2"); ls.forEach(x => absorbed.add(x.n.id)); }
+  }
+  const label = a => {
+    if (a.el === "N" && extra.get(a.id) === "O2") return "NO2";
+    return a.el + hs(hc(a)) + (extra.get(a.id) || "");
+  };
+  const nodeOf = id => rs.has(id) ? "R" : id;
+  const nodes = new Set(), edges = new Map(), lab = new Map(), pos = new Map();
+  for (const a of S.atoms) {
+    if (a.el === "H" || absorbed.has(a.id)) continue;
+    const k = nodeOf(a.id);
+    if (!nodes.has(k)) { nodes.add(k); edges.set(k, []); }
+    if (k !== "R") { lab.set(k, label(a)); pos.set(k, a.x); }
+  }
+  if (ring) {
+    const m = ring.reduce((s, id) => s + hc(G.m.get(id)), 0);
+    lab.set("R", "C" + ring.length + hs(m)); pos.set("R", ring.reduce((s, id) => s + G.m.get(id).x, 0) / ring.length);
+  }
+  for (const b of S.bonds) {
+    const A = G.m.get(b.a), B = G.m.get(b.b);
+    if (A.el === "H" || B.el === "H" || absorbed.has(A.id) || absorbed.has(B.id)) continue;
+    const u = nodeOf(b.a), v = nodeOf(b.b); if (u === v) continue;
+    edges.get(u).push({ v, o: b.o }); edges.get(v).push({ v: u, o: b.o });
+  }
+  let ec = 0; edges.forEach(e => ec += e.length);
+  if (ec / 2 !== nodes.size - 1) return null;
+  if (nodes.has("R") && edges.get("R").length > 2) return null;
+  const far = s => { const d = new Map([[s, 0]]), q = [s]; let last = s; while (q.length) { const u = q.shift(); last = u; for (const e of edges.get(u)) if (!d.has(e.v)) { d.set(e.v, d.get(u) + 1); q.push(e.v); } } return last; };
+  const first = nodes.values().next().value, e1 = far(first), e2 = far(e1);
+  const start = e1 === "R" ? e1 : e2 === "R" ? e2 : pos.get(e1) <= pos.get(e2) ? e1 : e2;
+  const height = (u, p) => { let h = 0; for (const e of edges.get(u)) if (e.v !== p) h = Math.max(h, 1 + height(e.v, u)); return h; };
+  const sym = o => o === 2 ? "=" : o === 3 ? "≡" : "-";
+  const write = (u, p) => {
+    let s = lab.get(u);
+    const ks = edges.get(u).filter(e => e.v !== p).sort((x, y) => height(x.v, u) - height(y.v, u));
+    ks.forEach((e, i) => { const t = sym(e.o) + write(e.v, u); s += i < ks.length - 1 ? "(" + t + ")" : t; });
+    return s;
+  };
+  return write(start, null).replace(/CO-O-/g, "COO-");
+}
+const subHTML = s => s.replace(/([A-Za-z\)])(\d+)/g, "$1<sub>$2</sub>");
+
+/* ============ Hiển thị ============ */
+function refresh(noSave) {
+  build();
+  $("w").setAttribute("transform", `translate(${n2(view.x)} ${n2(view.y)}) scale(${n2(view.s)})`);
+  $("w").innerHTML = drawing(true);
+  $("undo").disabled = !undoS.length; $("redo").disabled = !redoS.length;
+  const ds = $("delsel"); if (ds) ds.style.display = sel.size ? "" : "none";
+  /* thông tin */
+  let cd = null; try { cd = condensed(); } catch (e) { cd = null; }
+  $("info").innerHTML = S.atoms.length
+    ? `<span><b>${esc(T.molf)}</b><span class="v">${subHTML(molFormula())}</span></span>` + (cd ? `<span><b>${esc(T.cond)}</b><span class="v">${subHTML(esc(cd))}</span></span>` : "")
+    : `<span style="color:var(--mut)">${esc(T.emptyInfo)}</span>`;
+  /* thông báo hóa trị */
+  let m = "";
+  if (G.bad.length) {
+    m += G.bad.slice(0, 3).map(a => `<div class="e">⚠ ${esc(fmt(T.errVal, { el: a.el, n: G.sum.get(a.id), max: maxV(a) }))}</div>`).join("");
+    if (G.bad.length > 3) m += `<div class="e">${esc(fmt(T.errMore, { k: G.bad.length - 3 }))}</div>`;
+  } else if (S.atoms.length) m += `<div class="o">${esc(T.okVal)}</div>`;
+  if (G.open.length) m += `<div class="w">⚠ ${esc(T.warnOpen)}</div>`;
+  if (G.frags.length > 1) m += `<div class="w">⚠ ${esc(fmt(T.warnFrag, { n: G.frags.length }))}</div>`;
+  $("msg").innerHTML = m;
+  if (!noSave) save();
+  fit();
+}
+const flash = (html) => { $("msg").innerHTML = html; };
+
+function fit() { const h = Math.ceil($("app").getBoundingClientRect().height) + 6; if (h !== fit.h) { fit.h = h; send("setFrameHeight", { height: h }); } }
+
+/* ============ Hoàn tác / làm lại, lưu nháp ============ */
+function commit(before) {
+  const now = snap();
+  if (now !== before) { undoS.push(before); if (undoS.length > 150) undoS.shift(); redoS.length = 0; }
+  refresh();
+}
+function act(fn) { const b = snap(); fn(); commit(b); }
+function load(str) { const o = JSON.parse(str); S = { atoms: o.atoms || [], bonds: o.bonds || [], nid: o.nid || 1 }; for (const x of S.atoms.concat(S.bonds)) if (x.id >= S.nid) S.nid = x.id + 1; sel.clear(); }
+function doUndo() { if (!undoS.length) return; redoS.push(snap()); load(undoS.pop()); refresh(); }
+function doRedo() { if (!redoS.length) return; undoS.push(snap()); load(redoS.pop()); refresh(); }
+function save() { try { localStorage.setItem("chemorg_draw_v1", JSON.stringify({ sid, g: JSON.parse(snap()) })); } catch (e) { } }
+function restore(init, s) {
+  sid = s || "";
+  let done = false;
+  try {
+    const d = JSON.parse(localStorage.getItem("chemorg_draw_v1") || "null");
+    if (d && d.g && d.sid === sid && (d.g.atoms || []).length) { load(JSON.stringify(d.g)); done = true; }
+  } catch (e) { }
+  if (!done && init && (init.atoms || []).length) { try { load(JSON.stringify(init)); done = true; } catch (e) { } }
+  refresh(true); if (done) centerView();
+}
+
+/* ============ Công cụ & giao diện ============ */
+function ringIcon(n, kek) {
+  const R = 11.5, cx = 16, cy = 16.5, pts = []; for (let k = 0; k < n; k++) { const t = -Math.PI / 2 + 2 * Math.PI * k / n; pts.push([cx + R * Math.cos(t), cy + R * Math.sin(t)]); }
+  let d = "M" + pts.map(p => p[0].toFixed(1) + " " + p[1].toFixed(1)).join("L") + "Z";
+  if (kek === 1) for (let k = 1; k < 6; k += 2) { const a = pts[k], b = pts[(k + 1) % 6], mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, vx = cx - mx, vy = cy - my, l = Math.hypot(vx, vy), f = 3.6 / l; d += `M${(a[0] + vx * f + (b[0] - a[0]) * .18).toFixed(1)} ${(a[1] + vy * f + (b[1] - a[1]) * .18).toFixed(1)}L${(b[0] + vx * f - (b[0] - a[0]) * .18).toFixed(1)} ${(b[1] + vy * f - (b[1] - a[1]) * .18).toFixed(1)}`; }
+  const circ = kek === 2 ? `<circle cx="${cx}" cy="${cy}" r="6.4"/>` : "";
+  return `<svg viewBox="0 0 32 32"><path d="${d}"/>${circ}</svg>`;
+}
+const bondIcon = n => `<svg viewBox="0 0 32 32">${[[16],[12.5,19.5],[9,16,23]][n - 1].map(y => `<line x1="4" y1="${y}" x2="28" y2="${y}"/>`).join("")}</svg>`;
+const eraserIcon = `<svg viewBox="0 0 32 32"><path d="M6 21l11-11a2.4 2.4 0 0 1 3.4 0l4 4a2.4 2.4 0 0 1 0 3.4L16 26H10zM13 14l7 7M16 26h12"/></svg>`;
+const moveIcon = `<svg viewBox="0 0 32 32"><path d="M16 4v24M4 16h24M16 4l-3.5 3.5M16 4l3.5 3.5M16 28l-3.5-3.5M16 28l3.5-3.5M4 16l3.5-3.5M4 16l3.5 3.5M28 16l-3.5-3.5M28 16l-3.5 3.5"/></svg>`;
+const undoIcon = `<svg viewBox="0 0 32 32"><path d="M9 12h11a6 6 0 0 1 0 12h-6M9 12l5-5M9 12l5 5"/></svg>`;
+const redoIcon = `<svg viewBox="0 0 32 32"><path d="M23 12H12a6 6 0 0 0 0 12h6M23 12l-5-5M23 12l-5 5"/></svg>`;
+const centerIcon = `<svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="4"/><path d="M16 3v6M16 23v6M3 16h6M23 16h6"/></svg>`;
+const trashIcon = `<svg viewBox="0 0 32 32"><path d="M6 9h20M12 9V6h8v3M9 9l1.2 18h11.6L23 9M14 13v10M18 13v10"/></svg>`;
+
+function btn(id, cls, html, tool, titleKey) { if (!/^<svg/.test(html)) html = `<span>${html}</span>`; return `<button type="button" class="b ${cls || ""}" id="${id}" ${tool ? `data-tool="${tool}"` : ""} ${titleKey ? `data-tt="${titleKey}"` : ""}>${html}</button>`; }
+function buildToolbar() {
+  const tb = $("tbar");
+  tb.innerHTML =
+    `<div class="row">
+      <div class="grp"><small data-t="gEdit"></small><div class="btns">
+        ${btn("t_sel", "", moveIcon, "sel", "sel")}${btn("t_erase", "", eraserIcon, "erase", "erase")}
+        ${btn("undo", "", undoIcon, "", "undo")}${btn("redo", "", redoIcon, "", "redo")}
+        ${btn("center", "", centerIcon, "", "center")}${btn("clear", "danger", trashIcon, "", "clear")}
+        ${btn("delsel", "danger w", trashIcon + '<span data-t="delSel"></span>', "", "delSel")}</div></div>
+      <div class="sp"></div>
+      <div class="grp"><small data-t="gView"></small><div class="seg">
+        <button type="button" class="b w" id="m_sgk" data-t="mSGK"></button><button type="button" class="b w" id="m_skel" data-t="mSkel"></button></div></div>
+    </div>
+    <div class="row">
+      <div class="grp"><small data-t="gBond"></small><div class="btns">
+        ${btn("t_b1", "", bondIcon(1), "b1", "b1")}${btn("t_b2", "", bondIcon(2), "b2", "b2")}${btn("t_b3", "", bondIcon(3), "b3", "b3")}</div></div>
+      <div class="grp"><small data-t="gTpl"></small><div class="btns">
+        ${btn("t_benz", "", ringIcon(6, 1), "tpl:benz", "benz")}${btn("t_cyc6", "", ringIcon(6, 0), "tpl:cyc6", "cyc6")}${btn("t_cyc5", "", ringIcon(5, 0), "tpl:cyc5", "cyc5")}
+        ${btn("t_c2h2", "w", "CH≡CH", "tpl:c2h2", "acet")}${btn("t_c2h4", "w", "CH<sub>2</sub>=CH<sub>2</sub>", "tpl:c2h4", "ethy")}${btn("t_c2h6", "w", "CH<sub>3</sub>-CH<sub>3</sub>", "tpl:c2h6", "etan")}</div>
+        <div class="btns" id="benzrow"><button type="button" class="b mini" id="bs_kek">${ringIcon(6, 1).replace("<svg", '<svg style="width:20px;height:20px"')}<span data-t="benzKek"></span></button>
+        <button type="button" class="b mini" id="bs_circ">${ringIcon(6, 2).replace("<svg", '<svg style="width:20px;height:20px"')}<span data-t="benzCirc"></span></button></div></div>
+    </div>
+    <div class="row">
+      <div class="grp"><small data-t="gAtom"></small><div class="btns">${ATOM_BTN.map(([k, h]) => btn("t_a" + k, "", h, "a:" + k)).join("")}</div>
+        <div class="btns"><span style="font-size:11.5px;color:var(--mut);align-self:center" data-t="tapTitle"></span>
+        <button type="button" class="b mini" id="tp_attach" data-t="tapAttach"></button><button type="button" class="b mini" id="tp_change" data-t="tapChange"></button></div></div>
+      <div class="grp"><small data-t="gGroup"></small><div class="btns">${GROUP_BTN.map(([k, h]) => btn("t_g" + k, "w", h, "g:" + k)).join("")}</div></div>
+    </div>`;
+}
+function applyT() {
+  document.querySelectorAll("[data-t]").forEach(e => { e.textContent = T[e.dataset.t] || ""; });
+  document.querySelectorAll("[data-tt]").forEach(e => { const t = T[e.dataset.tt]; if (t) { e.title = t; e.setAttribute("aria-label", t); } });
+  hintUpdate();
+}
+function hintUpdate() {
+  const k = tool === "sel" ? "sel" : tool === "erase" ? "erase" : /^b\d$/.test(tool) ? "bond" : tool.startsWith("a:") ? "atom" : tool.startsWith("g:") ? "group" : "tpl";
+  $("hint").textContent = T["hint_" + k] || "";
+}
+function syncUI() {
+  document.querySelectorAll("[data-tool]").forEach(e => e.classList.toggle("on", e.dataset.tool === tool));
+  $("m_sgk").classList.toggle("on", dmode === "sgk"); $("m_skel").classList.toggle("on", dmode === "skel");
+  $("bs_kek").classList.toggle("on", benzStyle === "kek"); $("bs_circ").classList.toggle("on", benzStyle === "circ");
+  $("tp_attach").classList.toggle("on", tapMode === "attach"); $("tp_change").classList.toggle("on", tapMode === "change");
+  $("cv").setAttribute("class", tool === "sel" ? "mv" : tool === "erase" ? "er" : "");
+  hintUpdate();
+}
+function setTool(t) { tool = t; if (t !== "sel") sel.clear(); ov = ""; syncUI(); refresh(true); }
+
+/* ============ Tương tác chuột / cảm ứng ============ */
+const svg = $("cv"), pts = new Map();
+let drag = null, pinch = null, lastTap = { t: 0, id: -1 };
+const toWorld = e => { const r = svg.getBoundingClientRect(); return { x: (e.clientX - r.left - view.x) / view.s, y: (e.clientY - r.top - view.y) / view.s }; };
+const snapTarget = (from, p) => {
+  let ang = Math.atan2(p.y - from.y, p.x - from.x); ang = Math.round(ang / (Math.PI / 12)) * (Math.PI / 12);
+  return { x: from.x + L * Math.cos(ang), y: from.y + L * Math.sin(ang) };
+};
+const bondTool = () => /^b\d$/.test(tool) || tool.startsWith("a:");
+
+function cycleBond(b) {
+  if (b.ar) { const id = b.ar; S.bonds.forEach(x => { if (x.ar === id) delete x.ar; }); }
+  b.o = b.o % 3 + 1;
+}
+function eraseAt(p) {
+  const h = hitTest(p);
+  if (h.atom) { const id = h.atom.id; S.atoms = S.atoms.filter(a => a.id !== id); S.bonds = S.bonds.filter(b => b.a !== id && b.b !== id); sel.delete(id); build(); return true; }
+  if (h.bond) { S.bonds = S.bonds.filter(b => b !== h.bond); build(); return true; }
+  return false;
+}
+function fragmentOf(id) { const seen = new Set([id]), st = [id]; while (st.length) { const u = st.pop(); for (const b of G.inc.get(u)) { const v = other(b, u); if (!seen.has(v)) { seen.add(v); st.push(v); } } } return seen; }
+
+svg.addEventListener("contextmenu", e => e.preventDefault());
+svg.addEventListener("pointerdown", e => {
+  svg.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pts.size === 2) { cancelDrag(); const [a, b] = [...pts.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), s: view.s, vx: view.x, vy: view.y, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 }; return; }
+  if (pts.size > 2 || e.button > 0) return;
+  const p = toWorld(e), h = hitTest(p);
+  drag = { id: e.pointerId, p0: p, sx: e.clientX, sy: e.clientY, h, moved: false, before: snap(), mode: "" };
+  if (tool === "sel") {
+    if (h.atom) {
+      if (!sel.has(h.atom.id)) sel = new Set([h.atom.id]);
+      drag.mode = "move"; drag.orig = [...sel].map(id => { const a = G.m.get(id); return [a, a.x, a.y]; }); refresh(true);
+    } else drag.mode = "band";
+  } else if (tool === "erase") { drag.mode = "erase"; if (eraseAt(p)) { drag.moved = true; refresh(true); } }
+  else if (bondTool()) {
+    if (h.atom) drag.mode = "bond";
+    else if (h.bond) drag.mode = "cycle";
+    else drag.mode = "bond0";
+  } else drag.mode = "place";
+});
+svg.addEventListener("pointermove", e => {
+  if (pts.has(e.pointerId)) pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch && pts.size >= 2) {
+    const [a, b] = [...pts.values()], d = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, r = svg.getBoundingClientRect();
+    const s = Math.max(.3, Math.min(3.5, pinch.s * d / pinch.d));
+    const wx = (pinch.mx - r.left - pinch.vx) / pinch.s, wy = (pinch.my - r.top - pinch.vy) / pinch.s;
+    view.s = s; view.x = mx - r.left - wx * s; view.y = my - r.top - wy * s; refresh(true); return;
+  }
+  if (!drag || drag.id !== e.pointerId) return;
+  const p = toWorld(e), dsx = Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy);
+  if (dsx > 6) drag.moved = true;
+  if (!drag.moved) return;
+  if (drag.mode === "move") {
+    const dx = p.x - drag.p0.x, dy = p.y - drag.p0.y; drag.orig.forEach(([a, x, y]) => { a.x = x + dx; a.y = y + dy; }); refresh(true);
+  } else if (drag.mode === "band") {
+    const x = Math.min(p.x, drag.p0.x), y = Math.min(p.y, drag.p0.y), w = Math.abs(p.x - drag.p0.x), h = Math.abs(p.y - drag.p0.y);
+    ov = `<rect x="${n2(x)}" y="${n2(y)}" width="${n2(w)}" height="${n2(h)}" fill="rgba(0,167,181,.10)" stroke="#00a7b5" stroke-dasharray="5 4" stroke-width="1.5"/>`; refresh(true);
+  } else if (drag.mode === "erase") { if (eraseAt(p)) refresh(true); }
+  else if (drag.mode === "bond" || drag.mode === "bond0") {
+    const from = drag.mode === "bond" ? drag.h.atom : drag.p0, h2 = hitTest(p);
+    const to = h2.atom && !(drag.mode === "bond" && h2.atom === drag.h.atom) ? h2.atom : (drag.mode === "bond" ? snapTarget(from, p) : snapTarget(from, p));
+    drag.to = to; drag.toAtom = to.id ? to : null;
+    ov = `<line x1="${n2(from.x)}" y1="${n2(from.y)}" x2="${n2(to.x)}" y2="${n2(to.y)}" stroke="#00a7b5" stroke-width="2.4" stroke-dasharray="5 4" stroke-linecap="round"/><circle cx="${n2(to.x)}" cy="${n2(to.y)}" r="5" fill="#00a7b5"/>`; refresh(true);
+  }
+});
+function cancelDrag() { if (drag) { if (drag.before !== snap()) { load(drag.before); } } drag = null; ov = ""; refresh(true); }
+function endPointer(e, cancel) {
+  pts.delete(e.pointerId);
+  if (pinch) { if (pts.size < 2) pinch = null; return; }
+  if (!drag || drag.id !== e.pointerId) return;
+  const d = drag; drag = null; ov = "";
+  if (cancel) { if (d.before !== snap()) load(d.before); refresh(true); return; }
+  const p = toWorld(e), h = d.h;
+  const newEl = tool.startsWith("a:") ? tool.slice(2) : "C", order = /^b\d$/.test(tool) ? +tool[1] : 1;
+  if (d.mode === "move") {
+    if (!d.moved) {
+      const now = Date.now();
+      if (lastTap.id === h.atom.id && now - lastTap.t < 380) { sel = fragmentOf(h.atom.id); lastTap = { t: 0, id: -1 }; }
+      else lastTap = { t: now, id: h.atom.id };
+    }
+    commit(d.before); return;
+  }
+  if (d.mode === "band") {
+    if (!d.moved) { sel.clear(); refresh(true); return; }
+    const x0 = Math.min(p.x, d.p0.x), x1 = Math.max(p.x, d.p0.x), y0 = Math.min(p.y, d.p0.y), y1 = Math.max(p.y, d.p0.y);
+    sel = new Set(S.atoms.filter(a => !G.hidden.has(a.id) && a.x >= x0 && a.x <= x1 && a.y >= y0 && a.y <= y1).map(a => a.id)); refresh(true); return;
+  }
+  if (d.mode === "erase") { commit(d.before); return; }
+  if (d.mode === "cycle") { if (!d.moved) { cycleBond(h.bond); } commit(d.before); return; }
+  if (d.mode === "bond" || d.mode === "bond0") {
+    const from = d.mode === "bond" ? h.atom : null;
+    if (d.mode === "bond" && tool.startsWith("a:") && !d.moved) {         // chạm vào nguyên tử bằng công cụ nguyên tử
+      if (tapMode === "change") { Object.assign(from, { el: newEl }); delete from.chg; delete from.h; delete from.open; }
+      else { const ang = freeAngle(from, 1); newBond(from.id, newAtom(newEl, from.x + L * Math.cos(ang), from.y + L * Math.sin(ang)).id, 1); }
+      commit(d.before); return;
+    }
+    if (!d.moved) {
+      if (d.mode === "bond") {
+        const ang = freeAngle(from, order); newBond(from.id, newAtom("C", from.x + L * Math.cos(ang), from.y + L * Math.sin(ang)).id, order);
+      } else if (tool.startsWith("a:")) newAtom(newEl, p.x, p.y);
+      else { const k = order === 3 ? 0 : Math.PI / 6, dx = L / 2 * Math.cos(k), dy = L / 2 * Math.sin(k); const a1 = newAtom("C", p.x - dx, p.y + dy), a2 = newAtom("C", p.x + dx, p.y - dy); newBond(a1.id, a2.id, order); }
+    } else {
+      const to = d.toAtom;
+      const A = from || newAtom(newEl, d.p0.x, d.p0.y);
+      if (to && to !== A) {
+        const ex = bondBetween(A.id, to.id);
+        if (ex) { if (ex.o === order) { cycleBond(ex); } else { ex.o = order; if (ex.ar) { const id = ex.ar; S.bonds.forEach(x => { if (x.ar === id) delete x.ar; }); } } }
+        else newBond(A.id, to.id, order);
+      } else if (d.to) newBond(A.id, newAtom(newEl, d.to.x, d.to.y).id, order);
+    }
+    commit(d.before); return;
+  }
+  if (d.mode === "place" && !d.moved) {
+    if (h.bond) { cycleBond(h.bond); commit(d.before); return; }
+    const host = h.atom || null;
+    if (tool.startsWith("g:")) placeGroup(GROUPS[tool.slice(2)], host, p);
+    else if (tool === "tpl:benz") placeRing(6, "benz", host, p);
+    else if (tool === "tpl:cyc6") placeRing(6, "cyc", host, p);
+    else if (tool === "tpl:cyc5") placeRing(5, "cyc", host, p);
+    else if (tool.startsWith("tpl:")) placeGroup(GROUPS[tool.slice(4)], host, p);
+    commit(d.before); return;
+  }
+  refresh(true);
+}
+svg.addEventListener("pointerup", e => endPointer(e, false));
+svg.addEventListener("pointercancel", e => endPointer(e, true));
+svg.addEventListener("wheel", e => {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  e.preventDefault(); const r = svg.getBoundingClientRect(), f = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+  zoomAt(e.clientX - r.left, e.clientY - r.top, f);
+}, { passive: false });
+function zoomAt(cx, cy, f) {
+  const s = Math.max(.3, Math.min(3.5, view.s * f)), wx = (cx - view.x) / view.s, wy = (cy - view.y) / view.s;
+  view.s = s; view.x = cx - wx * s; view.y = cy - wy * s; refresh(true);
+}
+function centerView() {
+  const bb = bbox(), r = svg.getBoundingClientRect(); if (!r.width) return;
+  if (!bb) { view = { s: 1, x: 0, y: 0 }; refresh(true); return; }
+  const w = bb.x1 - bb.x0, h = bb.y1 - bb.y0, s = Math.max(.35, Math.min(1.35, (r.width - 70) / Math.max(w, 1), (r.height - 70) / Math.max(h, 1)));
+  view.s = s; view.x = r.width / 2 - s * (bb.x0 + bb.x1) / 2; view.y = r.height / 2 - s * (bb.y0 + bb.y1) / 2; refresh(true);
+}
+document.addEventListener("keydown", e => {
+  if (e.target && /INPUT|TEXTAREA/.test(e.target.tagName)) return;
+  const k = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && k === "z") { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); }
+  else if ((e.ctrlKey || e.metaKey) && k === "y") { e.preventDefault(); doRedo(); }
+  else if ((e.ctrlKey || e.metaKey) && k === "a") { e.preventDefault(); sel = new Set(S.atoms.map(a => a.id)); refresh(true); }
+  else if ((k === "delete" || k === "backspace") && sel.size) { e.preventDefault(); delSel(); }
+  else if (k === "escape") { sel.clear(); refresh(true); }
+});
+function delSel() { act(() => { S.atoms = S.atoms.filter(a => !sel.has(a.id)); S.bonds = S.bonds.filter(b => !sel.has(b.a) && !sel.has(b.b)); sel.clear(); }); }
+
+/* ============ Tải về: PNG (300 DPI) / PNG trong suốt / SVG ============ */
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = u8 => { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+function addDpi(u8, dpi) {            // ghi khối pHYs để Word/PowerPoint hiểu ảnh 300 DPI, chèn vào đúng cỡ in
+  const ppm = Math.round(dpi / 0.0254), chunk = new Uint8Array(21), dv = new DataView(chunk.buffer);
+  dv.setUint32(0, 9); chunk.set([0x70, 0x48, 0x59, 0x73], 4); dv.setUint32(8, ppm); dv.setUint32(12, ppm); chunk[16] = 1; dv.setUint32(17, crc32(chunk.subarray(4, 17)));
+  const out = new Uint8Array(u8.length + 21); out.set(u8.subarray(0, 33)); out.set(chunk, 33); out.set(u8.subarray(33), 54); return out;
+}
+function saveBlob(blob, name) {
+  try { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { a.remove(); URL.revokeObjectURL(a.href); }, 4000); }
+  catch (e) { flash(`<div class="e">${esc(T.dlFail)}</div>`); }
+}
+const stamp = () => molFormula().replace(/[^A-Za-z0-9]/g, "") || "hinh";
+function dlSVG() { const s = svgString(true, 1); if (!s) return flash(`<div class="w">${esc(T.needDraw)}</div>`); saveBlob(new Blob(['<?xml version="1.0" encoding="UTF-8"?>\n' + s], { type: "image/svg+xml" }), `ChemOrg_${stamp()}.svg`); }
+function dlPNG(white) {
+  const bb = bbox(); if (!bb) return flash(`<div class="w">${esc(T.needDraw)}</div>`);
+  const w0 = bb.x1 - bb.x0 + 52, h0 = bb.y1 - bb.y0 + 52, k = Math.min(300 / 96, 8000 / Math.max(w0, h0));
+  const s = svgString(white, k), img = new Image();
+  img.onload = () => {
+    const c = document.createElement("canvas"); c.width = img.naturalWidth || Math.round(w0 * k); c.height = img.naturalHeight || Math.round(h0 * k);
+    const x = c.getContext("2d"); if (white) { x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); }
+    x.drawImage(img, 0, 0, c.width, c.height);
+    c.toBlob(b => { b.arrayBuffer().then(ab => saveBlob(new Blob([addDpi(new Uint8Array(ab), Math.round(k * 96))], { type: "image/png" }), `ChemOrg_${stamp()}_${white ? "nen-trang" : "trong-suot"}.png`)); }, "image/png");
+  };
+  img.onerror = () => flash(`<div class="e">${esc(T.dlFail)}</div>`);
+  img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(s);
+}
+
+/* ============ Gửi sang ChemOrg ============ */
+function analyze() {
+  if (!S.atoms.length) return flash(`<div class="w">${esc(T.needDraw)}</div>`);
+  if (G.bad.length) { refresh(true); $("msg").insertAdjacentHTML("afterbegin", `<div class="e">${esc(T.needFix)}</div>`); return; }
+  if (G.open.length || G.frags.length > 1) { refresh(true); return; }
+  const g = JSON.parse(snap()), id = Date.now() + "-" + Math.random().toString(36).slice(2, 6);
+  send("setComponentValue", { value: { id, smiles: toSMILES(), graph: { atoms: g.atoms, bonds: g.bonds }, formula: molFormula(), condensed: condensed() || "" }, dataType: "json" });
+  const b = $("go"); b.classList.add("busy"); setTimeout(() => b.classList.remove("busy"), 2500);
+  $("msg").insertAdjacentHTML("afterbegin", `<div class="o">${esc(T.sent)}</div>`);
+}
+
+/* ============ Nối sự kiện ============ */
+function wire() {
+  $("tbar").addEventListener("click", e => {
+    const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.tool) return setTool(b.dataset.tool);
+    switch (b.id) {
+      case "undo": return doUndo(); case "redo": return doRedo();
+      case "center": return centerView();
+      case "clear": return act(() => { S.atoms = []; S.bonds = []; sel.clear(); });
+      case "delsel": return delSel();
+      case "m_sgk": dmode = "sgk"; syncUI(); return refresh();
+      case "m_skel": dmode = "skel"; syncUI(); return refresh();
+      case "bs_kek": benzStyle = "kek"; return setTool("tpl:benz");
+      case "bs_circ": benzStyle = "circ"; return setTool("tpl:benz");
+      case "tp_attach": tapMode = "attach"; return syncUI();
+      case "tp_change": tapMode = "change"; return syncUI();
+    }
+  });
+  $("zin").onclick = () => { const r = svg.getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, 1.2); };
+  $("zout").onclick = () => { const r = svg.getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, 1 / 1.2); };
+  $("dlw").onclick = () => dlPNG(true); $("dlt").onclick = () => dlPNG(false); $("dls").onclick = dlSVG; $("go").onclick = analyze;
+  if (window.ResizeObserver) new ResizeObserver(() => fit()).observe($("app"));
+}
+
+buildToolbar(); applyT(); wire(); syncUI(); build(); refresh(true);
+send("componentReady", { apiVersion: 1 });
+window.addEventListener("message", e => {
+  const d = e.data || {};
+  if (d.type !== "streamlit:render") return;
+  const a = d.args || {};
+  if (a.labels) { T = Object.assign({}, T0, a.labels); applyT(); }
+  document.body.classList.toggle("light", a.theme === "light");
+  if (!inited) { inited = true; restore(a.init, a.sid); }
+});
+setTimeout(() => { if (!inited) { inited = true; restore(null, ""); } }, 600);   // mở độc lập (không có Streamlit) vẫn chạy
+const visMid = i => { const b = S.bonds[i], A = G.m.get(b.a), B = G.m.get(b.b), dx = B.x - A.x, dy = B.y - A.y, len = Math.hypot(dx, dy), ux = dx / len, uy = dy / len;
+  const t = (clipDist(A, A.x, A.y, ux, uy) + len - clipDist(B, B.x, B.y, -ux, -uy)) / 2; return [A.x + ux * t, A.y + uy * t]; };
+window.CHEMDRAW = { visMid, get S() { return S; }, get G() { return G; }, toSMILES, molFormula, condensed, svgString, load: s => { load(s); refresh(true); }, setTool, setMode: m => { dmode = m; syncUI(); refresh(true); }, view: () => view, snap };
+})();
+</script></body></html>
