@@ -50,9 +50,6 @@ EN = {
     "Của tôi": "Mine", "Giáo viên": "Teacher", "Tổng": "Total",
     "Xem ai đã truy cập và tra cứu gì ở từng tab (dành cho giáo viên).": "See who visited and what they looked up in each tab (for teachers).",
     "Công thức cấu tạo viết tay": "Handwritten structural formula",
-    "Vẽ công thức": "Draw formula",
-    "Công thức em vẽ": "Your drawn formula",
-    "Chưa tải được bộ vẽ công thức (thiếu thư mục draw_component). Hãy tải thư mục này lên cùng app.py rồi khởi động lại.": "The drawing tool could not be loaded (folder draw_component is missing). Upload it next to app.py and restart.",
     "Chụp ảnh công thức vẽ tay kiểu SGK → mã SMILES, tên gọi, khối lượng mol, tính chất.":
         "Photograph a hand-drawn textbook formula → SMILES, name, molar mass, properties.",
     "Đọc phương trình, cho biết loại phản ứng và kiểm tra đã cân bằng chưa.":
@@ -297,72 +294,29 @@ ELEMENTS_EN = ("Hydrogen,Helium,Lithium,Beryllium,Boron,Carbon,Nitrogen,Oxygen,F
                "Flerovium,Moscovium,Livermorium,Tennessine,Oganesson").split(",")
 assert len(ELEMENTS_EN) == 118
 
-_LEAD = re.compile(r"^([^\w*]+)(.*)$", re.S)
 
-
-# ---------------------------------------------------------------------------
-# Bộ vẽ công thức (draw_component/index.html): chuỗi giao diện (tiếng Việt, tiếng Anh)
-# Khóa trùng với bảng T0 trong index.html; thiếu khóa thì bộ vẽ dùng chữ tiếng Việt mặc định.
-# ---------------------------------------------------------------------------
-DRAW_STR = {
-    'sel': ('Chọn / kéo', 'Select / move'),
-    'erase': ('Tẩy', 'Eraser'),
-    'undo': ('Hoàn tác', 'Undo'),
-    'redo': ('Làm lại', 'Redo'),
-    'center': ('Căn giữa', 'Centre drawing'),
-    'clear': ('Xóa hết', 'Clear all'),
-    'delSel': ('Xóa phần chọn', 'Delete selection'),
-    'mSGK': ('SGK', 'Textbook'),
-    'mSkel': ('Khung xương', 'Skeletal'),
-    'gView': ('Hiển thị', 'Display'),
-    'gEdit': ('Thao tác', 'Tools'),
-    'gBond': ('Liên kết', 'Bonds'),
-    'b1': ('Liên kết đơn', 'Single bond'),
-    'b2': ('Liên kết đôi', 'Double bond'),
-    'b3': ('Liên kết ba', 'Triple bond'),
-    'gTpl': ('Mẫu dựng sẵn', 'Ready-made shapes'),
-    'benz': ('Vòng benzen', 'Benzene ring'),
-    'cyc6': ('Vòng xiclohexan', 'Cyclohexane ring'),
-    'cyc5': ('Vòng 5 cạnh', '5-membered ring'),
-    'acet': ('Axetilen CH≡CH', 'Acetylene CH≡CH'),
-    'ethy': ('Etilen CH2=CH2', 'Ethylene CH2=CH2'),
-    'etan': ('Etan CH3-CH3', 'Ethane CH3-CH3'),
-    'benzKek': ('3 nối đôi xen kẽ', '3 alternating double bonds'),
-    'benzCirc': ('Vòng tròn ở giữa', 'Circle inside'),
-    'gAtom': ('Nguyên tử', 'Atoms'),
-    'gGroup': ('Nhóm chức', 'Functional groups'),
-    'tapTitle': ('Chạm vào nguyên tử', 'Tap an atom'),
-    'tapAttach': ('Gắn thêm', 'Attach'),
-    'tapChange': ('Đổi loại', 'Change type'),
-    'hint_sel': ('Kéo nguyên tử để di chuyển. Kéo trên nền trống để chọn nhiều nguyên tử, chạm đúp để chọn cả phân tử rồi kéo đi.', 'Drag an atom to move it. Drag on empty space to select several atoms; double-tap to select a whole molecule, then drag it.'),
-    'hint_erase': ('Chạm hoặc lướt qua nguyên tử, liên kết để xóa.', 'Tap or swipe over atoms and bonds to delete them.'),
-    'hint_bond': ('Chạm vào liên kết đã vẽ để đổi đơn → đôi → ba. Chạm nguyên tử để nối dài, kéo từ nguyên tử đến nguyên tử khác để nối.', 'Tap a drawn bond to cycle single → double → triple. Tap an atom to extend the chain; drag from one atom to another to join them.'),
-    'hint_atom': ('Chạm chỗ trống để đặt nguyên tử, chạm vào nguyên tử để gắn thêm (hoặc đổi loại nếu chọn "Đổi loại").', 'Tap empty space to place an atom, tap an atom to attach one (or to change it if "Change type" is on).'),
-    'hint_group': ('Chạm vào nguyên tử để gắn nhóm chức, hoặc chạm chỗ trống để đặt riêng.', 'Tap an atom to attach the group, or tap empty space to place it on its own.'),
-    'hint_tpl': ('Chạm vào khung vẽ để đặt mẫu, hoặc chạm vào một nguyên tử để gắn mẫu vào đó.', 'Tap the canvas to place the shape, or tap an atom to attach the shape to it.'),
-    'cond': ('Công thức thu gọn', 'Condensed formula'),
-    'molf': ('Công thức phân tử', 'Molecular formula'),
-    'emptyInfo': ('Chưa có hình vẽ', 'Nothing drawn yet'),
-    'errVal': ('Nguyên tử {el} có {n} liên kết, vượt hóa trị {max} của {el}.', 'Atom {el} has {n} bonds, more than the valence {max} of {el}.'),
-    'errMore': ('… và {k} nguyên tử sai khác.', '… and {k} more wrong atom(s).'),
-    'okVal': ('Hóa trị hợp lệ ✓', 'Valences are valid ✓'),
-    'warnOpen': ('Còn một đầu nối bỏ ngỏ: nhóm –COO– hoặc –NO2 chưa gắn vào nguyên tử nào.', 'An open bond is left: the –COO– or –NO2 group is not attached to any atom.'),
-    'warnFrag': ('Hình vẽ có {n} phần rời nhau. Hãy nối lại hoặc xóa bớt để phân tích từng chất.', 'The drawing has {n} separate parts. Join them or delete some to analyse one compound at a time.'),
-    'dlTitle': ('Tải hình vẽ', 'Download drawing'),
-    'dlPngW': ('PNG nền trắng (300 DPI)', 'PNG white background (300 DPI)'),
-    'dlPngT': ('PNG nền trong suốt', 'PNG transparent background'),
-    'dlSvg': ('SVG (vector)', 'SVG (vector)'),
-    'analyze': ('Phân tích cấu trúc trên ChemOrg', 'Analyse structure in ChemOrg'),
-    'needFix': ('Hãy sửa nguyên tử khoanh đỏ trước khi phân tích.', 'Fix the atom circled in red before analysing.'),
-    'needDraw': ('Hãy vẽ công thức trước.', 'Draw a formula first.'),
-    'sent': ('Đã gửi sang ChemOrg, kết quả hiện ở khung bên cạnh…', 'Sent to ChemOrg, the result appears in the next panel…'),
-    'dlFail': ('Không tải được tệp, hãy thử lại.', 'Could not download the file, please try again.'),
+# --- Mô phỏng liên kết (bổ sung) ---
+_EN_MOPHONG = {
+    "Mô phỏng liên kết": "Bond simulation",
+    "Quan sát mô hình tương tác.": "Explore interactive models.",
+    "Gõ hoặc nói chất, loại liên kết cần mô phỏng": "Type or say the substance and the bond type to simulate",
+    "Ví dụ: đầy đủ cho ethanol; xen phủ N2 và C2H4; London giữa Cl2":
+        "e.g. all types for ethanol; overlap of N2 and C2H4; London forces between Cl2",
+    "Tạo mô phỏng": "Create simulation",
+    "Đang dựng mô phỏng...": "Building the simulation...",
+    "Mô phỏng của bạn": "Your simulation",
+    "Cặp chất": "Substance pair",
+    "Liên kết hydrogen": "Hydrogen bond",
+    "Xen phủ σ và π": "σ and π orbital overlap",
+    "Lưỡng cực cảm ứng": "Induced dipole",
+    "Chưa dựng được": "Could not build",
+    "Chưa dựng được mô phỏng, hãy ghi rõ tên chất hơn.": "Could not build the simulation, please name the substance more clearly.",
+    "(Mô hình không có liên kết hydrogen.)": "(This model has no hydrogen bond.)",
 }
+for _k, _v in _EN_MOPHONG.items():
+    EN.setdefault(_k, _v)
 
-
-def draw_labels():
-    """Chuỗi cho bộ vẽ theo chế độ ngôn ngữ hiện tại (vi / bi / en)."""
-    return {k: tx(vi, en) for k, (vi, en) in DRAW_STR.items()}
+_LEAD = re.compile(r"^([^\w*]+)(.*)$", re.S)
 
 
 def lang():

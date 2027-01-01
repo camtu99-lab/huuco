@@ -2,7 +2,7 @@ import base64
 import copy
 import csv
 import hashlib
-from formula_input import formula_to_smiles, condensed_to_smiles, smiles_to_condensed, drawing_to_smiles
+from formula_input import formula_to_smiles, condensed_to_smiles, smiles_to_condensed
 try:
     from formula_input import smiles_to_structural
 except ImportError:   # formula_input.py cũ chưa được cập nhật: vẫn chạy, chỉ không đổi sang công thức cấu tạo
@@ -34,7 +34,9 @@ from rdkit.Chem.EnumerateStereoisomers import EnumerateStereoisomers, StereoEnum
 import classroom as cr
 import rxdraw
 import history_store as hs
+import loi_ctct as lc
 import i18n
+import tachlop
 import mophong
 import phieu_bang as pb
 from i18n import tx
@@ -50,7 +52,7 @@ APP_NAME = st.secrets.get("APP_NAME", "ChemOrg")
 APP_ICON = st.secrets.get("APP_ICON", "🧪")
 
 st.set_page_config(page_title=APP_NAME, page_icon=APP_ICON, layout="wide", initial_sidebar_state="auto")
-_NEED_CR = ["activity_submission_files", "submit_activity_file", "submit_quiz", "set_questions", "activity_states", "is_sequential", "grade_activity", "attempts", "reset_attempts",
+_NEED_CR = ["HW_MAX", "activity_submission_files", "submit_activity_file", "submit_quiz", "set_questions", "activity_states", "is_sequential", "grade_activity", "attempts", "reset_attempts",
             "set_activity_files", "refresh_mastery", "parse_ai_activities", "AUTO_QUIZ", "save_review", "reviews", "review_prompt", "make_teacher_token", "verify_teacher_token", "teacher_salt", "parse_teacher_token", "tid_of", "owned_codes"]
 _missing = [n for n in _NEED_CR if not hasattr(cr, n)]
 if _missing:      # app.py và classroom.py phải cùng một bản: báo rõ thay vì để app sập khó hiểu
@@ -72,7 +74,7 @@ try:
 except Exception:
     _q_lang = None
 if "lang" not in st.session_state:
-    st.session_state["lang"] = _q_lang if _q_lang in i18n.LANGS else "vi"
+    st.session_state["lang"] = "vi"
 i18n.install()
 
 # Lưu bền bằng Google Sheets nếu secrets có HISTORY_SHEET_ID và [gcp_service_account]; không thì dùng tệp cục bộ.
@@ -155,7 +157,13 @@ def get_client():
 
 
 def to_jpeg(file_bytes: bytes, max_side: int = 1400) -> bytes:
-    img = Image.open(io.BytesIO(file_bytes)).convert("RGB")
+    img = Image.open(io.BytesIO(file_bytes))
+    try:
+        from PIL import ImageOps
+        img = ImageOps.exif_transpose(img)
+    except Exception:
+        pass
+    img = img.convert("RGB")
     img.thumbnail((max_side, max_side))
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=85)
@@ -298,21 +306,6 @@ def _voice_component():
 _VOICE_CMP = _voice_component()
 
 
-def _draw_component():
-    """Bộ vẽ công thức cấu tạo (thư mục draw_component, HTML5/SVG thuần). None nếu thư mục chưa được tải lên."""
-    import os
-    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "draw_component")
-    if not os.path.isfile(os.path.join(d, "index.html")):
-        return None
-    try:
-        return components.declare_component("chemorg_draw", path=d)
-    except Exception:
-        return None
-
-
-_DRAW_CMP = _draw_component()
-
-
 def voice_input(key, chat=False, compact=False, msg=None):
     """Bấm micro một lần, nói xong tự dừng rồi chuyển thành chữ, điền vào ô nhập có khóa `key` (hoặc gửi vào khung chat).
     Nếu không có thư mục voice_component thì dùng ô ghi âm có sẵn của Streamlit (phải bấm dừng).
@@ -395,7 +388,13 @@ def analyze_smiles(smiles: str):
         + f"\n\nChất có SMILES: {smiles}\nGiữ nguyên SMILES này trong khóa \"smiles\", đặt do_tin_cay=1 và cung cấp tên cùng tính chất.\n"
         + FMT
     )
-    return ask_ai([prompt])
+    res = bank_enrich(ask_ai([prompt]), smiles)
+    bad = name_check(res, smiles)
+    if bad.get("ten_nghi_sai"):   # tên lệch số C: hỏi lại một lần (không dùng bộ nhớ đệm) rồi mới bỏ tên
+        retry = bank_enrich(ask_ai([prompt + f"\nLưu ý: tên '{bad['ten_nghi_sai']}' sai số nguyên tử C. Đếm lại C trong SMILES rồi đặt tên lại."], cache=False), smiles)
+        bad2 = name_check(retry, smiles)
+        return retry if not bad2.get("ten_nghi_sai") else bad
+    return bad
 
 
 def chem_numbers(smiles: str):
@@ -465,7 +464,7 @@ def render(r: dict, from_image: bool):
     bullets("Đồng phân", r.get("dong_phan"))
     if r.get("luu_y"):
         st.info("Lưu ý: " + " • ".join([r["luu_y"]] if isinstance(r["luu_y"], str) else r["luu_y"]))
-
+    bank_hint_ui(r)
 
 
 # ---------------- Phản ứng hóa học ----------------
@@ -2366,7 +2365,8 @@ def speak_buttons(rows):
         "<style>body{margin:0;font-family:sans-serif}button{margin:0 6px 6px 0;padding:6px 12px;border-radius:8px;cursor:pointer;"
         "border:1px solid #0e7490;background:#ecfeff;color:#083344;font-size:14px;font-weight:600}</style>" + "".join(btns)
         + "<script>let au=null;function doc(b){const d=JSON.parse(b.dataset.s),s=window.speechSynthesis;"
-          "if(au)au.pause();if(d[2]){au=new Audio('data:audio/mpeg;base64,'+d[2]);au.play();return}"
+          "try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch(e){}"
+          "if(au)au.pause();if(d[2]){au=new Audio('data:audio/mpeg;base64,'+d[2]);au.play().catch(()=>alert('Chưa phát được âm thanh. Hãy bấm lại nút đọc.'));return}"
           "if(!s){alert('Trình duyệt này không hỗ trợ đọc.');return}s.cancel();const u=new SpeechSynthesisUtterance(d[0]);"
           "u.lang=d[1];u.rate=0.95;u.pitch=1.1;const all=s.getVoices().filter(x=>x.lang.replace('_','-')===d[1]);"
           "const v=all.find(x=>/Google|Natural|Aria|Jenny|Zira|Samantha/.test(x.name))||all[0];if(v)u.voice=v;s.speak(u)}</script>")
@@ -2761,15 +2761,32 @@ def draw_given(given, size=(320, 220)):
     return box, tx("Không vẽ lại được, đây là chữ em nộp", "Could not redraw; this is the text submitted")
 
 
+def _loi_lines(ms, mt, limit=3):
+    """Chẩn đoán dạng lỗi (mã 1-60) khi so hình học sinh với đáp án: (danh sách mã, các dòng nhận xét)."""
+    try:
+        items = lc.so_voi_dap_an(ms, mt)
+    except Exception:
+        items = []
+    return [x["code"] for x in items], [x["msg"] for x in items[:limit]]
+
+
 def grade_structure(smi, target_smi):
     mt = Chem.MolFromSmiles(target_smi)
     ms, err = parse_student(smi)
     tips = ["Nhớ hóa trị: C có 4 liên kết, N có 3, O có 2, H và halogen có 1."]
     if ms is None:
-        return {"kq": "loi", "nx": [err], "goi_y": tips}
+        m_el = re.search(r"Nguyên tử (\w+) thứ", err or "")
+        el = m_el.group(1) if m_el else ""
+        code = {"C": 1, "O": 2, "N": 3, "F": 4, "Cl": 4, "Br": 4, "I": 4}.get(el, 10)
+        return {"kq": "loi", "nx": [err], "goi_y": tips, "loi": [code]}
     fs, ft = formula_of(ms), formula_of(mt)
+    codes, lines = _loi_lines(ms, mt)
     if noiso(ms) == noiso(mt):
-        return {"kq": "dung", "nx": ["Chính xác. Công thức cấu tạo em vẽ đúng."], "goi_y": []}
+        nx = ["Chính xác. Công thức cấu tạo em vẽ đúng."]
+        if lines:   # cùng cấu tạo phẳng nhưng khác điện tích hoặc lập thể
+            nx = ["Cấu tạo đúng nhưng còn khác đáp án ở phần điện tích/lập thể:"] + lines
+            return {"kq": "dung", "nx": nx, "goi_y": [], "loi": codes}
+        return {"kq": "dung", "nx": nx, "goi_y": [], "loi": []}
     gs, gt = set(groups_of(ms)), set(groups_of(mt))
     if fs == ft:
         nx = [f"Công thức phân tử đúng ({pretty(fs)}) nhưng cấu tạo chưa đúng yêu cầu: em đã vẽ một đồng phân khác."]
@@ -2779,12 +2796,12 @@ def grade_structure(smi, target_smi):
             nx.append("Loại đồng phân em đã vẽ: đồng phân nhóm chức.")
         else:
             nx.append("Nhóm chức đúng nhưng mạch cacbon hoặc vị trí nhóm thế/liên kết bội chưa đúng.")
-        return {"kq": "dong_phan", "nx": nx, "goi_y": ["Đếm lại số cacbon ở mạch chính và vị trí gắn nhóm thế."]}
+        return {"kq": "dong_phan", "nx": nx + lines, "goi_y": ["Đếm lại số cacbon ở mạch chính và vị trí gắn nhóm thế."], "loi": codes}
     nx = [f"Công thức phân tử của hình em vẽ là {pretty(fs)}. So với chất cần tìm, em {diff_text(ms, mt)}."]
     if gs != gt:
         nx.append("Nhóm chức chưa khớp: hình em vẽ có " + (", ".join(sorted(gs)) or "không có nhóm chức đặc trưng")
                   + "; đề cần " + (", ".join(sorted(gt)) or "không có nhóm chức đặc trưng") + ".")
-    return {"kq": "sai_cong_thuc", "nx": nx, "goi_y": ["Đếm lại số nguyên tử C và số H gắn vào mỗi C."]}
+    return {"kq": "sai_cong_thuc", "nx": nx + lines, "goi_y": ["Đếm lại số nguyên tử C và số H gắn vào mỗi C."], "loi": codes}
 
 
 def norm_name(x):
@@ -2825,8 +2842,15 @@ Quy tắc:
 - H được nối bằng NÉT RIÊNG (công thức khai triển): PHẢI tạo một đối tượng "H" riêng và một liên kết với bậc đúng bằng số nét đã vẽ (hai nét song song là bậc 2, kể cả khi nối với H). Không cộng các H này vào "h".
 - H viết liền trong công thức thu gọn (CH3, OH): ghi vào "h" (CH3 thì h=3), không tạo đối tượng H. Không làm tròn theo hóa trị. Không ghi H nào thì "h":null.
 - Mỗi liên kết giữa hai nguyên tử là [id1,id2,bậc], bậc 1, 2 hoặc 3 tính theo số nét song song.
+- Chữ trong hình (CH3, OH, NH2...) có thể bị XOAY hoặc LỘN NGƯỢC do ảnh chụp nghiêng: hãy xoay lại trong đầu rồi đọc. Nhóm viết liền "CH3" bị xoay rất giống "OH3": nguyên tử O không thể mang 3 H, nên đó là C với h=3.
+- CHỈ chép những ký tự thực sự nhìn thấy trong nhãn, TUYỆT ĐỐI không tự thêm chữ cái: nhãn chỉ gồm ba ký tự (một chữ cái + H + 3) như "OH3", "CH3" hay "H3C" là MỘT nhóm metyl duy nhất (C, h=3), không phải "OCH3" (metoxi). Chỉ ghi O rồi CH3 khi nhãn có đủ cả chữ O và chữ C.
+- Bỏ qua mọi thứ không thuộc công thức: nền họa tiết, chữ trang trí, nét hoặc chữ bị cắt ở mép ảnh (ví dụ một chữ N dở dang ở góc). Chỉ chép nguyên tử thuộc cùng một công thức chính.
 - Vòng benzen vẽ có vòng tròn bên trong: ghi 6 nguyên tử C và các liên kết xen kẽ bậc 1 và 2.
-Chỉ trả về JSON: {"atoms":[...],"bonds":[[1,2,1],...],"ghi_chu":"điều chưa rõ hoặc mơ hồ trong hình, có thể rỗng"}"""
+- Trước khi trả lời, ĐẾM từng vòng trong hình (đếm đỉnh, kể cả nguyên tử N, O trong vòng) và ghi số nguyên tử của mỗi vòng vào khóa "vong", ví dụ nicotin là [6,5]. Hình không có vòng thì "vong":[]. Đồ thị atoms/bonds phải khớp đúng các số này.
+- Nếu hình có từ 2 vòng trở lên, ghi khóa "noi_vong": "don" khi các vòng chỉ NỐI với nhau bằng một nét liên kết riêng (như nicotin: vòng pyridin và vòng pyrrolidin nối bằng một nét), "ghep" khi hai vòng DÙNG CHUNG một cạnh (như naphtalen). Hình chỉ có một vòng thì để "". Đồ thị phải khớp khóa này.
+- Nguyên tử mang điện tích: thêm khóa "dien_tich" (số nguyên, ví dụ 1 hoặc -1) CHỈ khi hình thật sự có dấu + hoặc − (kể cả dấu khoanh tròn) ở nguyên tử đó. Không tự thêm hay bớt điện tích để cho đúng hóa trị. Không có dấu thì bỏ khóa này.
+- Khóa "trinh_bay": danh sách nhận xét về CÁCH TRÌNH BÀY, chỉ ghi điều nhìn thấy RÕ RÀNG, mỗi phần tử {"ma":số,"mo_ta":"ngắn gọn"}. Mã được dùng: 53 (đỉnh carbon ở vị trí không rõ ràng), 56 (nét liên kết không dừng đúng ở nguyên tử), 57 (các nét chồng chéo gây hiểu nhầm), 58 (nối đôi vẽ sai quy ước hình học, ví dụ hai nét không song song), 59 (ký hiệu nguyên tử đặt sai vị trí), 60 (đầu mút hay chỗ gấp khúc không rõ nên khó biết có nguyên tử C hay không). Hình trình bày bình thường thì "trinh_bay":[]. Không dùng "trinh_bay" để sửa bài.
+Chỉ trả về JSON: {"atoms":[...],"bonds":[[1,2,1],...],"vong":[6,5],"noi_vong":"don","ghi_chu":"điều chưa rõ hoặc mơ hồ trong hình, có thể rỗng","trinh_bay":[]}"""
 
 
 MAX_VAL = {"H": 1, "F": 1, "Cl": 1, "Br": 1, "I": 1, "O": 2, "N": 3, "C": 4, "S": 6, "P": 5}
@@ -2836,6 +2860,9 @@ VN_EL = {"H": "hiđro", "C": "cacbon", "O": "oxi", "N": "nitơ", "Cl": "clo", "B
 def _graph(g):
     A = {a["id"]: dict(a, el=str(a.get("el", "C")).strip().capitalize()) for a in g.get("atoms") or []}
     B = [[b[0], b[1], int(b[2])] for b in g.get("bonds") or [] if b[0] != b[1]]
+    for i, a in A.items():   # nhãn CH3 viết ngược/xoay dễ bị đọc thành "OH3": O gắn đúng 1 nét đơn mà có 3 H thì thực chất là CH3
+        if a["el"] == "O" and a.get("h") == 3 and [o for x, y, o in B if i in (x, y)] == [1]:
+            a["el"] = "C"
     return A, B
 
 
@@ -2850,21 +2877,120 @@ def _over(A, B, i):
     return (int(v), mx) if mx and v > mx else None
 
 
+ALLOW_RADICAL = False   # True: chấp nhận gốc tự do (nhóm CH2 đứng cuối nét đơn) thay vì báo thiếu hóa trị
+FULL_VAL = {"C": 4, "N": 3, "O": 2}
+
+
+def _under(A, B, i):
+    """(hóa trị đang vẽ, hóa trị cần có) nếu nguyên tử i có nhãn H tường minh (CH2, NH, OH...) mà còn THIẾU liên kết.
+    Chỉ xét khi học sinh đã ghi số H: nét vẽ thường (không ghi H) mặc định tự đủ H nên không bị báo."""
+    a = A[i]
+    h = a.get("h")
+    mx = FULL_VAL.get(a["el"])
+    if not mx or ALLOW_RADICAL or a.get("charge") or isinstance(h, bool) or not isinstance(h, (int, float)) or h <= 0:
+        return None
+    v = int(h) + sum(o for x, y, o in B if i in (x, y))
+    return (v, mx) if v < mx else None
+
+
+_STEMS = r"(?:meth|met|eth|et|prop|but|pent|hex|hept|oct|non|dec)"
+_NAME_TOK = re.compile(r"(?P<mul>di|tri|tetra)?(?P<stem>" + _STEMS + r")(?P<end>yl|il|an|en|in|ol|al|on)?")
+_NAME_SKIP = ("xiclo", "cyclo", "iso", "neo", "tert", "sec", "n", "a", "an", "en", "in", "yl", "il", "ol", "al", "on",
+              "dien", "trien", "diol", "triol")
+
+
+def name_carbons(name):
+    """Số C suy từ tên hiđrocacbon/ancol/gốc đơn giản (vd. 2-metylbutil = 5). None nếu tên có phần chưa hiểu: không đoán."""
+    t = unicodedata.normalize("NFD", str(name or "").lower().replace("đ", "d"))
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    t = re.sub(r"\b(goc|radical|free)\b", " ", t)
+    t = re.sub(r"[\d,\-\[\]()\s]+", "", t)
+    if not t:
+        return None
+    n, pos = 0, 0
+    while pos < len(t):
+        m = _NAME_TOK.match(t, pos)
+        if m and m.end() > pos:
+            n += {None: 1, "di": 2, "tri": 3, "tetra": 4}[m.group("mul")] * {
+                "meth": 1, "met": 1, "eth": 2, "et": 2, "prop": 3, "but": 4, "pent": 5, "hex": 6, "hept": 7, "oct": 8, "non": 9, "dec": 10}[m.group("stem")]
+            pos = m.end()
+            continue
+        for sk in sorted(_NAME_SKIP, key=len, reverse=True):
+            if t.startswith(sk, pos):
+                pos += len(sk)
+                break
+        else:
+            return None
+    return n or None
+
+
+_PUBCHEM_CACHE = {}
+
+
+def pubchem_iupac(smiles, timeout=4):
+    """Tên IUPAC của cấu trúc theo PubChem (nguồn tham khảo độc lập với AI). Có bộ nhớ đệm; lỗi mạng/không có kết quả thì trả None."""
+    if smiles in _PUBCHEM_CACHE:
+        return _PUBCHEM_CACHE[smiles]
+    out = None
+    try:
+        import urllib.parse, urllib.request
+        req = urllib.request.Request("https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/smiles/property/IUPACName/JSON",
+                                     data=urllib.parse.urlencode({"smiles": smiles}).encode(), method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            out = (json.load(r)["PropertyTable"]["Properties"][0].get("IUPACName") or None)
+    except Exception:
+        out = None
+    if len(_PUBCHEM_CACHE) > 2000:
+        _PUBCHEM_CACHE.clear()
+    _PUBCHEM_CACHE[smiles] = out
+    return out
+
+
+def name_check(res, smiles):
+    """Tên do AI sinh có thể sai: so số C của tên với số C của cấu trúc (RDKit). Lệch thì bỏ tên và cảnh báo."""
+    try:
+        mol = Chem.MolFromSmiles(smiles)
+        if mol is None:
+            return res
+        nc = sum(1 for a in mol.GetAtoms() if a.GetSymbol() == "C")
+        res = dict(res or {})
+        for f in ("ten_danh_phap",):
+            k = name_carbons(res.get(f))
+            if k is not None and k != nc:
+                old = res.get(f)
+                res[f] = ""
+                lu = res.get("luu_y") or []
+                lu = [lu] if isinstance(lu, str) else list(lu)
+                lu.append(f"Tên AI đưa ra ({old}) ứng với {k} nguyên tử C nhưng cấu trúc có {nc} C nên tên bị bỏ vì có thể sai.")
+                ref = pubchem_iupac(smiles)
+                if ref:
+                    lu.append(f"PubChem gọi tên cấu trúc này là: {ref} (tên tham khảo tiếng Anh).")
+                    res["ten_pubchem"] = ref
+                res["luu_y"] = lu
+                res["ten_nghi_sai"] = old
+        return res
+    except Exception:
+        return res
+
+
 def graph_errors(g):
+    """Lỗi chắc chắn (khoanh đỏ): theo danh mục 60 dạng lỗi trong loi_ctct, nhóm kiểm tra thẳng trên hình vẽ."""
     A, B = _graph(g)
-    msgs, atoms, bonds = [], [], []
-    for x, y, o in B:
-        els = (A[x]["el"], A[y]["el"])
-        if o > 1 and "H" in els:
-            other = els[1] if els[0] == "H" else els[0]
-            msgs.append(f"Liên kết {other}{'=' if o == 2 else '≡'}H sai: H chỉ có hóa trị I, chỉ tạo được liên kết đơn.")
-            bonds.append((x, y))
-    for i, a in A.items():
-        ov = _over(A, B, i)
-        if ov and a["el"] != "H":
-            msgs.append(f"Nguyên tử {a['el']} ({VN_EL.get(a['el'], a['el'])}) đang có {ov[0]} liên kết, tối đa chỉ {ov[1]}.")
-            atoms.append(i)
-    return msgs, atoms, bonds
+    lc.ALLOW_RADICAL = ALLOW_RADICAL
+    loi = [x for x in lc.kiem_tra_do_thi({"atoms": list(A.values()), "bonds": B}) if x["level"] == "loi"]
+    return [x["msg"] for x in loi], [i for x in loi for i in x["atoms"]], [b for x in loi for b in x["bonds"]]
+
+
+def graph_warnings(g):
+    """Cảnh báo mềm (không khoanh đỏ): vòng chưa khép, O–O, điện tích, nhận xét trình bày của AI, mạch đứt đoạn."""
+    A, B = _graph(g)
+    lc.ALLOW_RADICAL = ALLOW_RADICAL
+    w = [x["msg"] for x in lc.kiem_tra_do_thi({"atoms": list(A.values()), "bonds": B}) if x["level"] == "canh_bao"]
+    w += [x["msg"] for x in lc.nhan_xet_trinh_bay(g.get("trinh_bay"))]
+    cut = lc.canh_bao_dut_doan(int(g.get("_roi") or 0))
+    if cut:
+        w.append(cut["msg"])
+    return w
 
 
 def fix_graph(g):
@@ -2887,6 +3013,10 @@ def fix_graph(g):
                 del A[j]
             else:
                 return None
+    for i in list(A):
+        un = _under(A, B, i)
+        if un:
+            A[i]["h"] = int(A[i]["h"]) + un[1] - un[0]
     return {"atoms": list(A.values()), "bonds": B}
 
 
@@ -2928,6 +3058,10 @@ def graph_to_smiles(g):
     for a in atoms:
         el = str(a.get("el", "C")).strip()
         at = Chem.Atom(el[:1].upper() + el[1:].lower())
+        try:
+            at.SetFormalCharge(int(a.get("dien_tich", a.get("charge", 0)) or 0))
+        except (TypeError, ValueError):
+            pass
         h = a.get("h")
         if isinstance(h, (int, float)) and not isinstance(h, bool):
             at.SetNumExplicitHs(int(h))
@@ -2944,13 +3078,213 @@ def graph_to_smiles(g):
     return Chem.MolToSmiles(m)
 
 
-def transcribe_student(img, full=False):
-    r = ask_ai([types.Part.from_bytes(data=to_jpeg(img), mime_type="image/jpeg"), GRAPH_PROMPT], temperature=0, lang_note=False)
+def _ring_sizes(g):
+    """Kích thước các vòng nhỏ nhất của đồ thị (bỏ H), để đối chiếu với số vòng AI đã đếm."""
     try:
-        smi = graph_to_smiles(r)
+        A, B = _graph(g)
+        rw, idx = Chem.RWMol(), {}
+        for i, a in A.items():
+            if a["el"] != "H":
+                idx[i] = rw.AddAtom(Chem.Atom(a["el"]))
+        for x, y, o in B:
+            if x in idx and y in idx and rw.GetBondBetweenAtoms(idx[x], idx[y]) is None:
+                rw.AddBond(idx[x], idx[y], Chem.BondType.SINGLE)
+        m = rw.GetMol()
+        m.UpdatePropertyCache(strict=False)
+        Chem.GetSymmSSSR(m)
+        return sorted(len(r) for r in m.GetRingInfo().AtomRings())
+    except Exception:
+        return None
+
+
+def _rings_fused(g):
+    """True nếu có hai vòng dùng chung nguyên tử (vòng ghép), False nếu các vòng tách rời; None nếu < 2 vòng hoặc lỗi."""
+    try:
+        A, B = _graph(g)
+        rw, idx = Chem.RWMol(), {}
+        for i, a in A.items():
+            if a["el"] != "H":
+                idx[i] = rw.AddAtom(Chem.Atom(a["el"]))
+        for x, y, o in B:
+            if x in idx and y in idx and rw.GetBondBetweenAtoms(idx[x], idx[y]) is None:
+                rw.AddBond(idx[x], idx[y], Chem.BondType.SINGLE)
+        m = rw.GetMol()
+        m.UpdatePropertyCache(strict=False)
+        Chem.GetSymmSSSR(m)
+        rings = [set(r) for r in m.GetRingInfo().AtomRings()]
+        if len(rings) < 2:
+            return None
+        return any(a & b for i, a in enumerate(rings) for b in rings[i + 1:])
+    except Exception:
+        return None
+
+
+def _graph_suspect(g):
+    """True nếu bản đọc ảnh có dấu hiệu AI đọc nhầm: vòng không khớp số AI đã đếm, hoặc có lỗi hóa trị."""
+    declared = g.get("vong")
+    if isinstance(declared, list) and all(isinstance(v, (int, float)) for v in declared):
+        got = _ring_sizes(g)
+        if got is not None and got != sorted(int(v) for v in declared):
+            return True
+    nv = g.get("noi_vong")
+    if nv in ("don", "ghep"):
+        fused = _rings_fused(g)
+        if fused is not None and fused != (nv == "ghep"):
+            return True
+    try:
+        return bool(graph_errors(g)[0])
+    except Exception:
+        return True
+
+
+RECHECK_NOTE = ("\n\nLƯU Ý: đếm lại thật kỹ từng đỉnh của mỗi vòng và từng nét nối, không bỏ sót hay thêm nguyên tử. "
+                "Vẫn chép đúng như hình, không sửa hóa trị.")
+
+
+def collapse_spurious_och3(g):
+    """Nhãn CH3 viết ngược hay bị đọc thành OCH3: nếu có N–O–CH3 (CH3 là đầu mút) thì bỏ O thừa, nối N–CH3.
+    Trả về (đồ thị mới, True nếu đã sửa)."""
+    A, B = _graph(g)
+    changed = False
+    for i in list(A):
+        if i not in A or A[i]["el"] != "O" or (A[i].get("h") or 0) != 0:
+            continue
+        nb = [(x if y == i else y, o) for x, y, o in B if i in (x, y)]
+        if len(nb) != 2 or any(o != 1 for _, o in nb):
+            continue
+        ns = [j for j, _ in nb if A[j]["el"] == "N"]
+        cs = [j for j, _ in nb if A[j]["el"] == "C" and sum(1 for x, y, o in B if j in (x, y)) == 1
+              and ((A[j].get("h") or 3) == 3)]
+        if ns and cs:
+            B = [b for b in B if i not in b[:2]] + [[ns[0], cs[0], 1]]
+            del A[i]
+            A[cs[0]]["h"] = 3
+            changed = True
+    if not changed:
+        return g, False
+    return dict(g, atoms=list(A.values()), bonds=B), True
+
+
+def keep_main_component(g):
+    """Chỉ giữ phần phân tử lớn nhất: nguyên tử/mảnh rời do chấm mực, nét thừa hoặc chữ ngoài công thức bị AI chép thêm
+    sẽ thành 'phân tử' riêng (vd. C đứng một mình tự có 4 H) làm sai công thức phân tử. Trả về (đồ thị mới, số nguyên tử đã bỏ)."""
+    A, B = _graph(g)
+    if len(A) < 2:
+        return g, 0
+    par = {i: i for i in A}
+    def f(i):
+        while par[i] != i:
+            par[i] = par[par[i]]
+            i = par[i]
+        return i
+    for x, y, _ in B:
+        if x in A and y in A:
+            par[f(x)] = f(y)
+    groups = {}
+    for i in A:
+        groups.setdefault(f(i), []).append(i)
+    if len(groups) < 2:
+        return g, 0
+    main = max(groups.values(), key=len)
+    keep = set(main)
+    # nhãn viết liền (CH3, OH, NH2...) bị rời vì nét nối chưa chạm chữ: nối vào nguyên tử gần nhất còn hóa trị trống
+    for comp in groups.values():
+        if comp is main or len(comp) != 1:
+            continue
+        j = comp[0]
+        hj = A[j].get("h")
+        if not isinstance(hj, (int, float)) or isinstance(hj, bool) or not 1 <= hj <= 3 or A[j]["el"] in ("H",):
+            continue
+        try:
+            xj, yj = float(A[j]["x"]), float(A[j]["y"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        best = None
+        for i in main:
+            a = A[i]
+            mx = MAX_VAL.get(a["el"])
+            if not mx or a["el"] == "H":
+                continue
+            h = a.get("h") if isinstance(a.get("h"), (int, float)) and not isinstance(a.get("h"), bool) else 0
+            used = h + sum(o for x, y, o in B if i in (x, y))
+            if used >= mx:
+                continue
+            try:
+                d = (float(a["x"]) - xj) ** 2 + (float(a["y"]) - yj) ** 2
+            except (KeyError, TypeError, ValueError):
+                continue
+            if best is None or d < best[0]:
+                best = (d, i)
+        if best:
+            B.append([best[1], j, 1])
+            keep.add(j)
+    return dict(g, atoms=[a for i, a in A.items() if i in keep],
+                bonds=[b for b in B if b[0] in keep and b[1] in keep]), len(A) - len(keep)
+
+
+def transcribe_student(img, full=False):
+    jpg = types.Part.from_bytes(data=to_jpeg(img), mime_type="image/jpeg")
+    reads = []
+    r = ask_ai([jpg, GRAPH_PROMPT], temperature=0, lang_note=False)
+    try:
+        reads.append((graph_to_smiles(r), r))
     except Exception:
         raise ValueError("Không dựng được cấu trúc từ ảnh, hãy chụp rõ hơn.")
+    if _graph_suspect(r):
+        # AI hay đọc nhầm hình phức tạp: đọc thêm hai lần độc lập rồi lấy kết quả xuất hiện nhiều nhất.
+        # Hình thật sự vẽ sai sẽ bị đọc ra sai giống nhau ở cả ba lần nên vẫn được báo lỗi.
+        for t in (0.3, 0.6):
+            try:
+                r2 = ask_ai([jpg, GRAPH_PROMPT + RECHECK_NOTE], temperature=t, lang_note=False, cache=False)
+                reads.append((graph_to_smiles(r2), r2))
+            except Exception:
+                continue
+        count = {}
+        for smi_, g_ in reads:
+            count[smi_] = count.get(smi_, 0) + 1
+        ok_first = {smi_: not _graph_suspect(g_) for smi_, g_ in reads}
+        best = max(reads, key=lambda t: (count[t[0]], ok_first[t[0]]))
+        r = best[1]
+    r, _drop = keep_main_component(r)
+    r = dict(r, _roi=_drop)
+    if _drop:
+        r = dict(r, ghi_chu=((r.get("ghi_chu") or "") + f" Đã bỏ {_drop} nguyên tử rời không nối với công thức chính (chấm mực/nét thừa trong ảnh).").strip())
+    r, _fixed = collapse_spurious_och3(r)
+    if _fixed:
+        r = dict(r, ghi_chu=((r.get("ghi_chu") or "") + " Đã bỏ nguyên tử O thừa trước CH3 (nhãn CH3 viết ngược thường bị đọc thành OCH3). Nếu em thật sự vẽ nhóm metoxi thì hãy ghi rõ OCH3.").strip())
+    smi = graph_to_smiles(r)
     return (smi, r.get("ghi_chu", ""), r) if full else (smi, r.get("ghi_chu", ""))
+
+
+def ring_bond_warnings(g):
+    """Vòng 6 cạnh đứng riêng (không ghép vòng) chỉ có 2 nối đôi trong vòng: pyridin/benzen vẽ đủ phải có 3, nên có thể AI đọc thiếu một nối đôi."""
+    out = []
+    try:
+        A, B = _graph(g)
+        rw, idx = Chem.RWMol(), {}
+        for i, a in A.items():
+            if a["el"] != "H":
+                idx[i] = rw.AddAtom(Chem.Atom(a["el"]))
+        kinds = {1: Chem.BondType.SINGLE, 2: Chem.BondType.DOUBLE, 3: Chem.BondType.TRIPLE}
+        for x, y, o in B:
+            if x in idx and y in idx and rw.GetBondBetweenAtoms(idx[x], idx[y]) is None:
+                rw.AddBond(idx[x], idx[y], kinds.get(o, Chem.BondType.SINGLE))
+        m = rw.GetMol()
+        m.UpdatePropertyCache(strict=False)
+        Chem.GetSymmSSSR(m)
+        rings = [set(r) for r in m.GetRingInfo().AtomRings()]
+        for r in rings:
+            if len(r) != 6 or any(r & o for o in rings if o is not r):
+                continue
+            els = {m.GetAtomWithIdx(i).GetSymbol() for i in r}
+            if not els <= {"C", "N"}:
+                continue
+            dbl = sum(1 for b in m.GetBonds() if b.GetBeginAtomIdx() in r and b.GetEndAtomIdx() in r and b.GetBondType() == Chem.BondType.DOUBLE)
+            if dbl == 2:
+                out.append("pyridin" if "N" in els else "benzen")
+    except Exception:
+        return []
+    return sorted(set(out))
 
 
 def analyze_image_strict(img):
@@ -2961,9 +3295,30 @@ def analyze_image_strict(img):
         res = analyze_smiles(smi)
         res["smiles"] = smi
         res.pop("do_tin_cay", None)
+    try:   # N-OCH3 gắn vào N trong vòng rất hiếm: thường là nhãn CH3 viết ngược/xoay bị đọc nhầm thành OCH3
+        _m = Chem.MolFromSmiles(smi) if smi else None
+        if _m is not None and _m.HasSubstructMatch(Chem.MolFromSmarts("[NX3;R]-[OX2]-[CH3]")):
+            note = (note + " " if note else "") + "⚠️ Hình được đọc là N–O–CH3 (N-metoxi). Nếu em chỉ viết CH3 nối vào N thì AI đã đọc nhầm nhãn: hãy viết CH3 xuôi, rõ chữ rồi chụp lại, hoặc nhập SMILES thủ công."
+    except Exception:
+        pass
     if note:
         old = res.get("luu_y") or []
         res["luu_y"] = ([old] if isinstance(old, str) else list(old)) + [note]
+    _rw = ring_bond_warnings(g)
+    if _rw:
+        res["canh_bao_vong"] = _rw
+    try:   # so hình vẽ với ngân hàng chất: giống một chất nhưng cấu trúc đọc ra khác thì gợi ý (không tự sửa)
+        _cand = bank_identify(img) if smi else None
+        if _cand and _flat_key(_cand[1]) != _flat_key(smi):
+            res["goi_y_bank"] = {"name": _cand[0], "smiles": _cand[1], "why": "anh"}
+    except Exception:
+        pass
+    try:
+        _cb = graph_warnings(g)
+        if _cb:
+            res["canh_bao_ctct"] = _cb
+    except Exception:
+        pass
     msgs, atoms, bonds = graph_errors(g)
     if smi and msgs:
         res["sai"] = {"msgs": msgs, "anh": circle_errors(img, g, atoms, bonds)}
@@ -3007,6 +3362,111 @@ def bank_all():
 
 def bank_by_name():
     return {b[0]: b for b in bank_all()}
+
+
+def _plain(t):
+    """Chữ thường, bỏ dấu, để so tên không phân biệt dấu/hoa thường."""
+    t = unicodedata.normalize("NFD", str(t or "").replace("đ", "d").replace("Đ", "D"))
+    return re.sub(r"\s+", " ", "".join(c for c in t if unicodedata.category(c) != "Mn")).strip().lower()
+
+
+def _flat_key(smi):
+    """Khóa so sánh cấu trúc: bỏ lập thể để chất viết khác kiểu SMILES vẫn khớp."""
+    m = Chem.MolFromSmiles(smi) if smi else None
+    return Chem.MolToSmiles(m, isomericSmiles=False) if m is not None else None
+
+
+def _name_like(a, b):
+    """Hai tên giống nhau sau khi bỏ dấu/hoa thường; chịu lệch đuôi nhỏ (nicotin ~ nicotine)."""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    return len(a) >= 5 and len(b) >= 5 and abs(len(a) - len(b)) <= 3 and (a.startswith(b) or b.startswith(a))
+
+
+def bank_identify(img):
+    """Cho AI so HÌNH VẼ với danh sách ngân hàng chất (không dựa vào cấu trúc đã đọc). Trả về (tên, smiles) hoặc None."""
+    try:
+        bank = bank_all()
+        if not bank:
+            return None
+        names = [nm + (" (" + "; ".join(al) + ")" if al else "") for nm, smi, al in bank]
+        prompt = ("Ảnh là công thức cấu tạo vẽ tay. Dưới đây là danh sách chất. Nếu hình vẽ GIỐNG MỘT chất trong danh sách "
+                  "(cùng bộ khung, cùng số vòng và kích thước vòng, cùng nhóm thế; bỏ qua nét vẽ lệch, ảnh xoay hay chữ viết ngược) "
+                  "thì trả đúng tên chất đó như trong danh sách. Nếu không giống chất nào thì để rỗng, không đoán.\n"
+                  "Danh sách: " + " | ".join(names) + '\nChỉ trả JSON: {"ten":""}')
+        r = ask_ai([types.Part.from_bytes(data=to_jpeg(img), mime_type="image/jpeg"), prompt], temperature=0, lang_note=False)
+        want = _plain((r or {}).get("ten"))
+        if not want:
+            return None
+        for nm, smi, al in bank:
+            if any(_name_like(want, n_) for n_ in ({_plain(nm)} | {_plain(a) for a in al})):
+                return nm, smi
+    except Exception:
+        return None
+    return None
+
+
+def bank_enrich(res, smiles):
+    """Dùng ngân hàng chất (có sẵn + giáo viên thêm) cho phân tích cấu trúc, ảnh hay SMILES.
+    - Khớp cấu trúc: dùng đúng tên trong ngân hàng thay vì tên AI đoán.
+    - Tên AI đưa ra trùng tên một chất trong ngân hàng nhưng cấu trúc khác: bỏ tên đó, cảnh báo, gợi ý chất ấy.
+    - Không khớp tên: gợi ý chất giống nhất nếu độ giống cao. Không tự sửa kết quả (kết quả này còn dùng để chấm bài)."""
+    try:
+        st.session_state.pop("_bank_err", None)
+    except Exception:
+        pass
+    try:
+        res = dict(res or {})
+        key = _flat_key(smiles)
+        if key is None:
+            return res
+        bank = bank_all()
+        for nm, smi, al in bank:
+            if _flat_key(smi) == key:
+                res["ten_danh_phap"] = nm
+                if al:
+                    res["ten_thuong_goi"] = "; ".join(al)
+                res.pop("goi_y_bank", None)
+                return res
+        # chưa khớp cấu trúc nào: kiểm tra tên AI đặt
+        said = set()
+        for f in ("ten_danh_phap", "ten_thuong_goi"):
+            for part in re.split(r"[()\[\];,/]", str(res.get(f) or "")):
+                if _plain(part):
+                    said.add(_plain(part))
+        words = set()
+        for t in said:
+            words.add(t)
+            words.update(t.split())
+        for nm, smi, al in bank:
+            if any(_name_like(w, n_) for w in words for n_ in ({_plain(nm)} | {_plain(a) for a in al})) and Chem.MolFromSmiles(smi) is not None:
+                res["ten_danh_phap"] = ""
+                res["ten_thuong_goi"] = ""
+                res["goi_y_bank"] = {"name": nm, "smiles": smi, "why": "ten"}
+                return res
+        # gợi ý theo độ giống (Tanimoto)
+        from rdkit import DataStructs
+        from rdkit.Chem import AllChem
+        mol = Chem.MolFromSmiles(smiles)
+        fp = AllChem.GetMorganFingerprintAsBitVect(mol, 2, 2048)
+        best, bs = None, 0.0
+        for nm, smi, al in bank:
+            m2 = Chem.MolFromSmiles(smi)
+            if m2 is None:
+                continue
+            sc = DataStructs.TanimotoSimilarity(fp, AllChem.GetMorganFingerprintAsBitVect(m2, 2, 2048))
+            if sc > bs:
+                best, bs = (nm, smi), sc
+        if best and bs >= 0.45:
+            res["goi_y_bank"] = {"name": best[0], "smiles": best[1], "why": "giong", "sim": round(bs, 2)}
+    except Exception as e:
+        try:
+            st.session_state["_bank_err"] = repr(e)[:200]
+        except Exception:
+            pass
+    return res
 
 
 def _regrade_one(r, bn):
@@ -5884,7 +6344,10 @@ def _sheet_split_wanted(au, a, atts):
 
 
 def _default_ui_mode():
-    """Đoán thiết bị từ trình duyệt: điện thoại/máy tính bảng nhỏ -> 'phone', còn lại -> 'desktop'."""
+    """Thiết bị thật do trình duyệt báo (viewport_component); chưa có thì đoán theo User-Agent."""
+    vp = st.session_state.get("_vp")
+    if vp in ("phone", "desktop"):
+        return vp
     try:
         ua = st.context.headers.get("User-Agent", "") or ""
     except Exception:
@@ -5893,11 +6356,62 @@ def _default_ui_mode():
 
 
 _PHONE_CSS = """<style>
-.block-container{padding:0.7rem 0.6rem 3rem 0.6rem !important;}
+html{font-size:14.5px !important}
+.block-container{padding:2.8rem 0.7rem 3rem 0.7rem !important;max-width:480px !important;margin-left:auto !important;margin-right:auto !important}
+[data-testid="stHorizontalBlock"]{flex-wrap:wrap !important}
+[data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{min-width:calc(100% - 1rem) !important;flex:1 1 calc(100% - 1rem) !important}
+[data-testid="stDataFrame"]{max-width:100%;overflow-x:auto}
+.stTabs [data-baseweb="tab-list"]{overflow-x:auto}
 div[role="radiogroup"] label{padding:.45rem .9rem !important;font-size:1.08rem !important;}
 div[data-testid="stForm"] button[kind="primaryFormSubmit"], div[data-testid="stFormSubmitButton"] button{width:100%;padding:.7rem 1rem;font-size:1.1rem;}
 .stTabs [data-baseweb="tab"]{font-size:1.05rem;padding:.7rem 1rem;}
 </style>"""
+
+
+def _unwrap_mobile_media(css):
+    """Lấy phần bên trong các khối @media(max-width:560..900px){...} để áp dụng vô điều kiện (chế độ Điện thoại bắt buộc)."""
+    out = []
+    for m in re.finditer(r"@media\s*\(\s*max-width\s*:\s*(\d+)px\s*\)\s*\{", css):
+        if not 560 <= int(m.group(1)) <= 900:
+            continue
+        i, depth = m.end(), 1
+        while i < len(css) and depth:
+            depth += {"{": 1, "}": -1}.get(css[i], 0)
+            i += 1
+        out.append(css[m.end():i - 1])
+    return "".join(out)
+
+
+_st_markdown_orig = st.markdown
+
+
+def _st_markdown_phone(body, *a, **k):
+    """Ở chế độ Điện thoại, mọi <style> có @media(max-width) đều được kèm bản áp dụng luôn, không phụ thuộc độ rộng cửa sổ."""
+    try:
+        if isinstance(body, str) and "@media" in body and "<style" in body and _ui_mode() == "phone":
+            extra = _unwrap_mobile_media(body)
+            if extra:
+                body = body + "<style>" + extra + "</style>"
+    except Exception:
+        pass
+    return _st_markdown_orig(body, *a, **k)
+
+
+st.markdown = _st_markdown_phone
+
+
+def _viewport_component():
+    import os
+    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "viewport_component")
+    if not os.path.isfile(os.path.join(d, "index.html")):
+        return None
+    try:
+        return components.declare_component("molsnap_viewport", path=d)
+    except Exception:
+        return None
+
+
+_VP_CMP = _viewport_component()
 
 
 def _ui_mode():
@@ -7100,6 +7614,9 @@ html{font-size:14.5px!important}
 .st-key-topbar [data-testid="stColumn"]:last-child{flex:0 0 auto!important}
 .st-key-topbar [data-testid="stColumn"]:last-child{display:none!important}
 .st-key-topbar [data-testid="stColumn"]:first-child{flex:1 1 100%!important;width:100%!important}
+.st-key-topbar [data-testid="stHorizontalBlock"]{flex-wrap:wrap!important;row-gap:.9rem!important}
+.st-key-topbar .tb-bc{line-height:1.6;padding:.2rem 0}
+.st-key-topbar [data-testid="stColumn"]:nth-child(2){flex:1 1 100%!important;min-width:100%!important;width:100%!important}
 .hero3 .sub{display:none}
 [data-testid="stExpandSidebarButton"]{background:var(--grad)!important;border-radius:999px!important;width:auto!important;height:2.4rem!important;padding:0 .9rem!important;box-shadow:0 6px 16px rgba(14,161,169,.4)!important;display:inline-flex!important;align-items:center;gap:.35rem}
 [data-testid="stExpandSidebarButton"] *{color:#fff!important;fill:#fff!important}
@@ -7513,7 +8030,7 @@ def on_lang():
         pass
 
 
-APP_BUILD = "2026-12-12-n"   # đổi mỗi lần cập nhật để biết app đang chạy bản nào (hiện ở cuối thanh bên)
+APP_BUILD = "2026-12-29-a"   # đổi mỗi lần cập nhật để biết app đang chạy bản nào (hiện ở cuối thanh bên)
 
 sync_student()
 
@@ -7534,12 +8051,61 @@ def _log_result():
     smi = ((r[0].get("smiles") if r else "") or "").strip()
     if smi:
         mol, num = chem_numbers(smi)
-        if num:
-            if st.session_state.get("_photo_thumb"):
-                log_result(num["formula"], "Công thức", {}, extra={"smi": smi})   # lưu cả ảnh học sinh đưa lên
-            else:
-                add_history(num["formula"], "Công thức", {"smi": smi})
+        # Công thức sai hóa trị (vd. C nối 5 nét) thì RDKit không dựng được phân tử nên không có công thức phân tử.
+        # Trước đây trường hợp này không được ghi nên giáo viên không thấy em nào sai; nay ghi bằng chính SMILES em vẽ.
+        label = num["formula"] if num else smi
+        _fid = st.session_state.get("_hw_fid")
+        _p = {"smi": smi, **({"fid": _fid} if _fid else {})}   # fid: ảnh gốc trong kho ảnh viết tay
+        if st.session_state.get("_photo_thumb"):
+            log_result(label, "Công thức", {}, extra=_p)   # lưu cả ảnh học sinh đưa lên
+        else:
+            add_history(label, "Công thức", _p)
     st.session_state.pop("_photo_thumb", None)
+    st.session_state.pop("_hw_fid", None)
+
+
+def _save_hw_photo(img):
+    """Học sinh đã đăng nhập: lưu ảnh công thức viết tay vào kho riêng (giáo viên xem lại, học sinh xem lại ở mục Ảnh em đã gửi).
+    Lỗi lưu (Sheets/ổ đĩa tạm lỗi) không chặn việc phân tích."""
+    st.session_state.pop("_hw_fid", None)
+    st.session_state.pop("_hw_list", None)   # danh sách ảnh trong mục xem lại đã cũ
+    if not student_name():
+        return
+    try:
+        st.session_state["_hw_fid"] = cr.add_hw_photo(cur_auth(), img, _now().strftime("%Y-%m-%d %H:%M"))
+    except (OSError, cr.Denied):
+        pass
+
+
+def _hw_gallery_ui():
+    """Mục xem lại các ảnh công thức viết tay mình đã gửi (chỉ học sinh đã đăng nhập). Chỉ gọi Google Sheets khi bấm."""
+    au = cur_auth()
+    with st.expander(tx("🗂️ Ảnh công thức em đã gửi", "🗂️ Formula photos I sent")):
+        if st.button(tx("Tải danh sách ảnh", "Load my photos"), key="hw_load"):
+            try:
+                st.session_state["_hw_list"] = cr.list_hw_photos(au, force=True)
+            except (OSError, cr.Denied):
+                st.session_state["_hw_list"] = None
+                st.warning(tx("Chưa tải được danh sách ảnh, em thử lại sau ít phút nhé.", "Could not load the photo list, please try again in a few minutes."))
+        lst = st.session_state.get("_hw_list")
+        if lst is None:
+            st.caption(tx("Mỗi ảnh công thức em chụp hoặc tải lên để phân tích đều được lưu lại ở đây (tối đa %d ảnh mới nhất)." % getattr(cr, "HW_MAX", 40),
+                          "Every formula photo you analyse is saved here (latest %d)." % getattr(cr, "HW_MAX", 40)))
+        elif not lst:
+            st.caption(tx("Em chưa gửi ảnh nào.", "No photos yet."))
+        else:
+            fid = st.selectbox(tx("Chọn ảnh", "Pick a photo"), [m["id"] for m in lst], key="hw_sel",
+                               format_func=lambda i: next((m["ts"] for m in lst if m["id"] == i), i))
+            cache = st.session_state.setdefault("_hw_img", {})
+            if fid not in cache:
+                try:
+                    cache[fid] = cr.read_hw_photo(au, fid)[1]
+                except (OSError, cr.Denied):
+                    cache[fid] = None
+            if cache[fid]:
+                st.image(cache[fid], width=360)
+            else:
+                st.warning(tx("Không mở được ảnh này.", "Could not open this photo."))
 
 
 def _run_structure(top, img_bytes=None, smi=None):
@@ -7552,6 +8118,7 @@ def _run_structure(top, img_bytes=None, smi=None):
                 st.session_state.res = (analyze_image_strict(img_bytes), True)
                 st.session_state.n += 1
                 _stash_photo(img_bytes)
+                _save_hw_photo(img_bytes)
             elif parse_student(smi)[0] is None:
                 st.session_state.res = ({"smiles": smi}, False)  # SMILES sai: chấm lỗi ngay, không gọi AI
             else:
@@ -7562,34 +8129,6 @@ def _run_structure(top, img_bytes=None, smi=None):
         except Exception as e:
             st.session_state.res = None
             show_top_error(top, "Có lỗi khi phân tích, hãy thử lại hoặc chụp rõ hơn.", e)
-
-
-def _draw_panel(top):
-    """Chế độ "Vẽ công thức": bộ vẽ HTML5/SVG; nút "Phân tích cấu trúc trên ChemOrg" gửi đồ thị + SMILES về đây,
-    rồi đi qua đúng luồng của ảnh/công thức gõ: parse_student (SanitizeMol) -> analyze_smiles -> structure_result
-    (chem_numbers, speak_buttons, render_3d) và tự lưu lịch sử (_log_result)."""
-    if _DRAW_CMP is None:
-        st.warning(tx("Chưa tải được bộ vẽ công thức (thiếu thư mục draw_component). Hãy tải thư mục này lên cùng app.py rồi khởi động lại.",
-                      "The drawing tool could not be loaded (folder draw_component is missing). Upload it next to app.py and restart."))
-        return
-    if "_draw_sid" not in st.session_state:
-        st.session_state["_draw_sid"] = hashlib.sha1(f"{time.time()}{random.random()}".encode()).hexdigest()[:12]
-    val = _DRAW_CMP(labels=i18n.draw_labels(), init=st.session_state.get("_draw_graph"), sid=st.session_state["_draw_sid"],
-                    theme="dark", key="st_draw", default=None)
-    if not isinstance(val, dict) or not val.get("id") or val["id"] == st.session_state.get("_draw_done"):
-        return
-    st.session_state["_draw_done"] = val["id"]
-    g = val.get("graph") or {}
-    st.session_state["_draw_graph"] = g
-    smi, err = drawing_to_smiles(g)
-    if smi is None:   # đồ thị không đọc được: dùng chuỗi SMILES do trình duyệt dựng làm phương án dự phòng
-        js = (val.get("smiles") or "").strip()
-        if js and not err and "." not in js and parse_student(js)[0] is not None:
-            smi = Chem.MolToSmiles(parse_student(js)[0])
-    if smi is None:
-        show_top_error(top, err or tx("Chưa đọc được hình vẽ.", "Could not read the drawing."))
-        return
-    _run_structure(top, smi=smi)
 
 
 def structure_ui():
@@ -7604,11 +8143,9 @@ def structure_ui():
 
     PL, PR = tool_panels(("Chọn phương thức nhập dữ liệu cấu trúc phân tử.", "Choose how to enter the molecular structure."))
     with PL:
-        mode = st.radio("Cách nhập", ["🖼️ Tải ảnh lên", "📷 Chụp ảnh", "⌨️ Nhập công thức", "✏️ Vẽ công thức"], horizontal=True, key="st_mode", label_visibility="collapsed")
+        mode = st.radio("Cách nhập", ["🖼️ Tải ảnh lên", "📷 Chụp ảnh", "⌨️ Nhập công thức"], horizontal=True, key="st_mode", label_visibility="collapsed")
         img_bytes, smi_in = None, None
-        if mode.startswith("✏️"):
-            _draw_panel(top)
-        elif mode.startswith("📷"):
+        if mode.startswith("📷"):
             f = st.camera_input("Chụp công thức", key="st_cam")
             img_bytes = f.getvalue() if f else None
         elif mode.startswith("🖼️"):
@@ -7617,7 +8154,7 @@ def structure_ui():
         else:
             smi_in = st.text_input("Công thức", placeholder="Ví dụ: C2H5OH, CH3COOH, CH3CH(OH)CH3", key="st_smi").strip()
 
-        if not mode.startswith("✏️") and st.button(_one("Phân tích cấu trúc", "Analyse structure"), type="primary", disabled=not (img_bytes or smi_in), key="st_go", icon=":material/hub:"):
+        if st.button(_one("Phân tích cấu trúc", "Analyse structure"), type="primary", disabled=not (img_bytes or smi_in), key="st_go", icon=":material/hub:"):
             if img_bytes:
                 _run_structure(top, img_bytes=img_bytes)
             else:
@@ -7628,6 +8165,8 @@ def structure_ui():
                     if _note:
                         st.session_state["_st_note"] = _note
                     _run_structure(top, smi=_smi)
+        if cr.is_student(cur_auth()):
+            _hw_gallery_ui()
     with PR:
         if not st.session_state.res:
             empty_state("structure", ("Chưa có dữ liệu để phân tích", "No data to analyse yet"),
@@ -7638,6 +8177,8 @@ def structure_ui():
             _nt = st.session_state.pop("_st_note", "")
             if _nt:
                 st.info(_nt)
+            for _w in r.get("canh_bao_ctct") or []:
+                st.warning("⚠️ " + _w)
             smiles_r = (r.get("smiles") or "").strip()
             _, err_r = parse_student(smiles_r) if smiles_r else (None, None)
             sai = r.get("sai") or {}
@@ -7665,6 +8206,7 @@ def structure_ui():
                     st.info("Máy chưa tự sửa được lỗi này. Hãy sửa hình vẽ rồi tải lại, hoặc dùng mục Nhập công thức.")
             else:
                 structure_result(r, from_img)
+        loi_catalog_ui()
 
 
 # ---------------- Trợ lý AI ----------------
@@ -7910,6 +8452,137 @@ SIM_BUILTINS = {
         "giai_thich": "Phenolphtalein có màu hồng trong môi trường bazơ và không màu trong môi trường axit hoặc trung tính, nên đổi màu báo hiệu điểm trung hòa.",
         "an_toan": ["Đeo kính bảo hộ và găng tay", "NaOH và HCl đều ăn mòn, nhỏ từ từ và tránh bắn"],
     },
+    "chiet_brom": {
+        "kw": [["hexan", "nuoc brom"], ["benzen", "nuoc brom"], ["hexan", "br2"], ["chiet brom"], ["hexan", "brom"]],
+        "ten": "Chiết brom từ nước brom bằng hexan",
+        "dung_cu": [{"id": "A", "loai": "ong_nghiem", "nhan": "Ống nghiệm"}],
+        "thu_khi": None,
+        "buoc": [
+            {"tieu_de": "Cho nước brom", "thoi_gian": 5, "mo_ta": "Cho khoảng 2 mL nước brom màu vàng cam vào ống nghiệm.",
+             "hanh_dong": [{"loai": "them_long", "dung_cu": "A", "chat": "Nước brom", "mau": "#e89b35", "muc": 0.38}]},
+            {"tieu_de": "Thêm hexan", "thoi_gian": 6, "mo_ta": "Rót thêm khoảng 1 mL hexan. Hexan không tan trong nước và nhẹ hơn nước nên tạo thành lớp chất lỏng ở trên.",
+             "hanh_dong": [{"loai": "them_long", "dung_cu": "A", "chat": "Hexan", "mau": "#f1f8fb", "muc": 0.25, "lop": "tren"}]},
+            {"tieu_de": "Lắc rồi để yên", "thoi_gian": 10, "mo_ta": "Đậy ống nghiệm, lắc kĩ rồi để yên. Brom chuyển sang lớp hexan làm lớp trên có màu cam, lớp nước ở dưới nhạt màu gần hết.",
+             "hanh_dong": [{"loai": "tach_lop", "dung_cu": "A", "lac": True, "thoi_gian": 8, "lop": [{"chat": "Hexan + Br2", "mau": "#d9661f", "ti_le": 25}, {"chat": "Nước (nhạt màu)", "mau": "#f7ecc8", "ti_le": 38}]}]},
+        ],
+        "hien_tuong": ["Hexan tạo lớp riêng nổi trên nước brom", "Sau khi lắc, lớp trên có màu cam", "Lớp nước ở dưới nhạt màu gần hết"],
+        "phuong_trinh": "",
+        "chat_tham_gia": [], "san_pham": [],
+        "giai_thich": "Không có phản ứng hóa học ở điều kiện thường và không chiếu sáng. Brom tan trong hexan tốt hơn trong nước nên được chiết sang lớp hexan.",
+        "an_toan": ["Làm trong tủ hút, đeo kính và găng tay", "Brom độc và ăn mòn; hexan dễ cháy, không để gần lửa"],
+    },
+    "ba_lop": {
+        "kw": [["ba lop"], ["3 lop"], ["nhieu lop"]],
+        "ten": "Ba lớp chất lỏng không tan vào nhau",
+        "dung_cu": [{"id": "A", "loai": "ong_nghiem", "nhan": "Ống nghiệm"}],
+        "thu_khi": None,
+        "buoc": [
+            {"tieu_de": "Lớp dưới cùng", "thoi_gian": 6, "mo_ta": "Cho vào ống nghiệm khoảng 2 mL dung dịch iot trong điclometan. Chất lỏng có màu tím.",
+             "hanh_dong": [{"loai": "them_long", "dung_cu": "A", "chat": "I2 trong CH2Cl2", "mau": "#9b4fb0", "muc": 0.24}]},
+            {"tieu_de": "Lớp giữa", "thoi_gian": 7, "mo_ta": "Nghiêng ống, rót nhẹ dung dịch CuSO4 theo thành ống. Dung dịch nước nhẹ hơn điclometan nên nằm ở trên, có màu xanh lam.",
+             "hanh_dong": [{"loai": "them_long", "dung_cu": "A", "chat": "dd CuSO4", "mau": "#2f8fe0", "muc": 0.24, "lop": "tren"}]},
+            {"tieu_de": "Lớp trên cùng", "thoi_gian": 7, "mo_ta": "Rót tiếp hexan thật nhẹ, không lắc. Hexan nhẹ hơn nước nên nổi trên cùng, ống nghiệm có ba lớp rõ rệt.",
+             "hanh_dong": [{"loai": "them_long", "dung_cu": "A", "chat": "Hexan", "mau": "#f1f8fb", "muc": 0.24, "lop": "tren"}]},
+            {"tieu_de": "Quan sát", "thoi_gian": 5, "mo_ta": "Từ trên xuống: hexan không màu, dung dịch CuSO4 xanh lam, dung dịch iot trong điclometan màu tím.", "hanh_dong": []},
+        ],
+        "hien_tuong": ["Xuất hiện ba lớp chất lỏng có ranh giới rõ", "Trên cùng: hexan không màu", "Ở giữa: dung dịch CuSO4 xanh lam", "Dưới cùng: iot trong điclometan màu tím"],
+        "phuong_trinh": "",
+        "chat_tham_gia": [], "san_pham": [],
+        "giai_thich": "Các lớp liền kề không tan vào nhau và được xếp theo khối lượng riêng: hexan (khoảng 0,66) < dung dịch nước (trên 1,0) < điclometan (1,33 g/mL).",
+        "an_toan": ["Giáo viên biểu diễn trong tủ hút", "Điclometan độc, hexan dễ cháy; không đổ dung môi xuống bồn rửa"],
+    },
+    "nitro_benzen": {
+        "kw": [["nitrobenzen"], ["nitro hoa benzen"], ["benzen", "hno3"]],
+        "ten": "Nitro hóa benzen, tách lớp nitrobenzen",
+        "dung_cu": [{"id": "A", "loai": "ong_nghiem", "nhan": "Ống nghiệm"}, {"id": "B", "loai": "coc", "nhan": "Cốc nước lạnh"}],
+        "thu_khi": None,
+        "buoc": [
+            {"tieu_de": "Trộn axit", "thoi_gian": 6, "mo_ta": "Cho HNO3 đặc vào ống nghiệm, thêm từ từ H2SO4 đặc và làm lạnh. Hai axit tan vào nhau thành hỗn hợp đồng nhất.",
+             "hanh_dong": [{"loai": "them_long", "dung_cu": "A", "chat": "HNO3 đặc + H2SO4 đặc", "mau": "#f1f8fb", "muc": 0.35}]},
+            {"tieu_de": "Thêm benzen", "thoi_gian": 6, "mo_ta": "Nhỏ từ từ benzen vào. Benzen không tan trong hỗn hợp axit, nhẹ hơn nên nổi thành lớp trên.",
+             "hanh_dong": [{"loai": "them_long", "dung_cu": "A", "chat": "Benzen", "mau": "#f1f8fb", "muc": 0.2, "lop": "tren"}]},
+            {"tieu_de": "Lắc, ngâm nước ấm", "thoi_gian": 10, "mo_ta": "Lắc đều và ngâm ống trong nước ấm khoảng 60°C. Để yên, nitrobenzen màu vàng nhạt tạo thành nổi trên lớp axit đặc.",
+             "hanh_dong": [{"loai": "tach_lop", "dung_cu": "A", "lac": True, "thoi_gian": 8, "lop": [{"chat": "Nitrobenzen", "mau": "#eed25a", "ti_le": 22}, {"chat": "Hỗn hợp axit", "mau": "#f1f8fb", "ti_le": 33}]}]},
+            {"tieu_de": "Rót vào nước lạnh", "thoi_gian": 10, "mo_ta": "Cho nước lạnh vào cốc rồi dùng ống hút lấy lớp nitrobenzen nhỏ vào. Nitrobenzen nặng hơn nước nên chìm xuống đáy thành lớp dầu màu vàng.",
+             "hanh_dong": [{"loai": "them_long", "dung_cu": "B", "chat": "Nước + axit", "mau": "#f1f8fb", "muc": 0.55},
+                           {"loai": "them_long", "dung_cu": "B", "chat": "Nitrobenzen", "mau": "#eed25a", "muc": 0.16, "lop": "duoi"}]},
+        ],
+        "hien_tuong": ["Benzen nổi thành lớp trên hỗn hợp axit", "Tạo chất lỏng màu vàng nhạt, mùi hạnh nhân", "Trong nước, nitrobenzen chìm xuống đáy thành lớp dầu màu vàng"],
+        "phuong_trinh": "C6H6 + HNO3 -> C6H5NO2 + H2O",
+        "chat_tham_gia": [_sp(1, "C6H6", "c1ccccc1"), _sp(1, "HNO3", "O[N+](=O)[O-]")], "san_pham": [_sp(1, "C6H5NO2", "O=[N+]([O-])c1ccccc1"), _sp(1, "H2O", "O")],
+        "giai_thich": "H2SO4 đặc làm xúc tác cho phản ứng thế nitro vào vòng benzen. Nitrobenzen (khoảng 1,2 g/mL) nặng hơn nước nhưng nhẹ hơn hỗn hợp axit đặc.",
+        "an_toan": ["Chỉ giáo viên biểu diễn trong tủ hút", "Benzen gây ung thư, nitrobenzen độc", "Axit đặc ăn mòn mạnh; không để nhiệt độ vượt 60°C"],
+    },
+    "anilin": {
+        "kw": [["anilin", "hcl", "naoh"], ["anilin", "hcl"], ["anilin", "nuoc"], ["anilin", "axit clohidric"]],
+        "ten": "Anilin với nước, axit clohiđric rồi natri hiđroxit",
+        "dung_cu": [{"id": "A", "loai": "ong_nghiem", "nhan": "Ống nghiệm"}],
+        "thu_khi": None,
+        "buoc": [
+            {"tieu_de": "Cho nước", "thoi_gian": 5, "mo_ta": "Cho khoảng 2 mL nước cất vào ống nghiệm.",
+             "hanh_dong": [{"loai": "them_long", "dung_cu": "A", "chat": "H2O", "mau": "#f1f8fb", "muc": 0.34}]},
+            {"tieu_de": "Thêm anilin", "thoi_gian": 10, "mo_ta": "Nhỏ anilin vào rồi lắc. Anilin rất ít tan, tạo nhũ tương đục; để yên thì lắng thành lớp dầu ở đáy.",
+             "hanh_dong": [{"loai": "them_long", "dung_cu": "A", "chat": "Anilin", "mau": "#d9b566", "muc": 0.14, "lop": "duoi"},
+                           {"loai": "tach_lop", "dung_cu": "A", "lac": True, "thoi_gian": 6, "lop": [{"chat": "Nước", "mau": "#f1f8fb", "ti_le": 34}, {"chat": "Anilin", "mau": "#d9b566", "ti_le": 14}]}]},
+            {"tieu_de": "Nhỏ dung dịch HCl", "thoi_gian": 9, "mo_ta": "Nhỏ dung dịch HCl và lắc. Lớp anilin tan dần, thu được dung dịch đồng nhất vì tạo muối phenylamoni clorua tan tốt.",
+             "hanh_dong": [{"loai": "them_long", "dung_cu": "A", "chat": "dd HCl", "mau": "#f1f8fb", "muc": 0.12},
+                           {"loai": "tron_lop", "dung_cu": "A", "mau": "#f3ead2", "thoi_gian": 4}]},
+            {"tieu_de": "Nhỏ dung dịch NaOH", "thoi_gian": 11, "mo_ta": "Nhỏ tiếp dung dịch NaOH đến dư. Anilin được giải phóng, dung dịch vẩn đục rồi tách lớp trở lại khi để yên.",
+             "hanh_dong": [{"loai": "them_long", "dung_cu": "A", "chat": "dd NaOH", "mau": "#f1f8fb", "muc": 0.14},
+                           {"loai": "tach_lop", "dung_cu": "A", "thoi_gian": 7, "lop": [{"chat": "dd NaCl, NaOH", "mau": "#f1f8fb", "ti_le": 60}, {"chat": "Anilin", "mau": "#d9b566", "ti_le": 14}]}]},
+        ],
+        "hien_tuong": ["Anilin ít tan, tạo nhũ tương đục rồi lắng xuống đáy", "Thêm HCl: tan thành dung dịch đồng nhất", "Thêm NaOH: anilin tách ra, lại phân lớp"],
+        "phuong_trinh": "C6H5NH2 + HCl -> C6H5NH3Cl",
+        "chat_tham_gia": [_sp(1, "C6H5NH2", "Nc1ccccc1"), _sp(1, "HCl", "Cl")], "san_pham": [_sp(1, "C6H5NH3Cl", "[NH3+]c1ccccc1.[Cl-]")],
+        "giai_thich": "Anilin có tính bazơ yếu nên tan trong axit nhờ tạo muối. Bazơ mạnh đẩy anilin ra khỏi muối: C6H5NH3Cl + NaOH -> C6H5NH2 + NaCl + H2O.",
+        "an_toan": ["Anilin độc, thấm qua da: đeo găng tay và kính", "Làm trong tủ hút hoặc nơi thoáng khí"],
+    },
+    "phenol": {
+        "kw": [["phenol", "naoh", "co2"], ["phenolat", "co2"], ["phenol", "naoh"]],
+        "ten": "Phenol với dung dịch NaOH rồi sục khí CO2",
+        "dung_cu": [{"id": "A", "loai": "ong_nghiem", "nhan": "Ống nghiệm"}],
+        "thu_khi": None,
+        "buoc": [
+            {"tieu_de": "Phenol trong nước", "thoi_gian": 10, "mo_ta": "Cho phenol và nước vào ống nghiệm rồi lắc. Ở nhiệt độ thường phenol ít tan: hỗn hợp đục, để yên thì phần chứa nhiều phenol lắng xuống dưới.",
+             "hanh_dong": [{"loai": "them_long", "dung_cu": "A", "chat": "H2O", "mau": "#f1f8fb", "muc": 0.34},
+                           {"loai": "them_long", "dung_cu": "A", "chat": "Phenol", "mau": "#efd9d2", "muc": 0.14, "lop": "duoi"},
+                           {"loai": "tach_lop", "dung_cu": "A", "lac": True, "thoi_gian": 5, "lop": [{"chat": "Nước", "mau": "#f1f8fb", "ti_le": 34}, {"chat": "Phenol", "mau": "#efd9d2", "ti_le": 14}]}]},
+            {"tieu_de": "Thêm dung dịch NaOH", "thoi_gian": 8, "mo_ta": "Nhỏ dung dịch NaOH và lắc. Phenol tan hết vì tạo natri phenolat, dung dịch trở nên trong suốt.",
+             "hanh_dong": [{"loai": "them_long", "dung_cu": "A", "chat": "dd NaOH", "mau": "#f1f8fb", "muc": 0.14},
+                           {"loai": "tron_lop", "dung_cu": "A", "mau": "#f1f8fb", "thoi_gian": 4}]},
+            {"tieu_de": "Sục khí CO2", "thoi_gian": 12, "mo_ta": "Sục khí CO2 vào dung dịch. Phenol được tách ra làm dung dịch vẩn đục, để yên sẽ phân thành hai lớp.",
+             "hanh_dong": [{"loai": "sui_bot", "dung_cu": "A", "cuong_do": 0.7},
+                           {"loai": "tach_lop", "dung_cu": "A", "thoi_gian": 8, "lop": [{"chat": "dd NaHCO3", "mau": "#f1f8fb", "ti_le": 48}, {"chat": "Phenol", "mau": "#efd9d2", "ti_le": 14}]},
+                           {"loai": "sui_bot", "dung_cu": "A", "cuong_do": 0}]},
+        ],
+        "hien_tuong": ["Phenol ít tan trong nước lạnh, hỗn hợp đục rồi phân lớp", "Thêm NaOH: dung dịch trong suốt", "Sục CO2: vẩn đục, phenol tách ra ở dưới"],
+        "phuong_trinh": "C6H5ONa + CO2 + H2O -> C6H5OH + NaHCO3",
+        "chat_tham_gia": [_sp(1, "C6H5ONa", "[Na+].[O-]c1ccccc1"), _sp(1, "CO2", "O=C=O"), _sp(1, "H2O", "O")], "san_pham": [_sp(1, "C6H5OH", "Oc1ccccc1"), _sp(1, "NaHCO3", "[Na+].OC([O-])=O")],
+        "giai_thich": "Phenol có tính axit yếu nên tan trong NaOH. Axit cacbonic mạnh hơn phenol nên đẩy phenol ra khỏi muối phenolat.",
+        "an_toan": ["Phenol gây bỏng da: đeo găng tay và kính", "Không ngửi trực tiếp, làm nơi thoáng khí"],
+    },
+    "thuy_phan_este": {
+        "kw": [["thuy phan", "etyl axetat"], ["thuy phan", "este"], ["thuy phan", "ch3cooc2h5"], ["xa phong hoa", "etyl axetat"]],
+        "ten": "Thủy phân etyl axetat trong môi trường axit và kiềm",
+        "dung_cu": [{"id": "A", "loai": "ong_nghiem", "nhan": "Ống 1: axit"}, {"id": "B", "loai": "ong_nghiem", "nhan": "Ống 2: kiềm"}],
+        "thu_khi": None,
+        "buoc": [
+            {"tieu_de": "Cho dung dịch vào hai ống", "thoi_gian": 8, "mo_ta": "Ống 1 cho dung dịch H2SO4 loãng, ống 2 cho dung dịch NaOH, thể tích bằng nhau.",
+             "hanh_dong": [{"loai": "them_long", "dung_cu": "A", "chat": "dd H2SO4", "mau": "#f1f8fb", "muc": 0.36},
+                           {"loai": "them_long", "dung_cu": "B", "chat": "dd NaOH", "mau": "#f1f8fb", "muc": 0.36}]},
+            {"tieu_de": "Thêm etyl axetat", "thoi_gian": 8, "mo_ta": "Cho vào mỗi ống lượng etyl axetat như nhau. Cả hai ống đều tách hai lớp, este nhẹ hơn nên ở trên.",
+             "hanh_dong": [{"loai": "them_long", "dung_cu": "A", "chat": "Este", "mau": "#f6efc9", "muc": 0.22, "lop": "tren"},
+                           {"loai": "them_long", "dung_cu": "B", "chat": "Este", "mau": "#f6efc9", "muc": 0.22, "lop": "tren"}]},
+            {"tieu_de": "Lắc, đun cách thủy", "thoi_gian": 14, "mo_ta": "Lắc đều, ngâm cả hai ống trong nước nóng 60–70°C vài phút. Ống 1 vẫn còn lớp este mỏng hơn; ống 2 trở thành dung dịch đồng nhất.",
+             "hanh_dong": [{"loai": "tach_lop", "dung_cu": "A", "lac": True, "thoi_gian": 9, "lop": [{"chat": "Este còn dư", "mau": "#f6efc9", "ti_le": 10}, {"chat": "Axit + ancol", "mau": "#f1f8fb", "ti_le": 48}]},
+                           {"loai": "tron_lop", "dung_cu": "B", "mau": "#f1f8fb", "thoi_gian": 9, "dong_thoi": True}]},
+        ],
+        "hien_tuong": ["Ban đầu cả hai ống tách hai lớp, este ở trên", "Ống axit: lớp este mỏng đi nhưng vẫn còn", "Ống kiềm: hết phân lớp, dung dịch đồng nhất"],
+        "phuong_trinh": "CH3COOC2H5 + NaOH -> CH3COONa + C2H5OH",
+        "chat_tham_gia": [_sp(1, "CH3COOC2H5", "CCOC(C)=O"), _sp(1, "NaOH", "[Na+].[OH-]")], "san_pham": [_sp(1, "CH3COONa", "[Na+].CC([O-])=O"), _sp(1, "C2H5OH", "CCO")],
+        "giai_thich": "Trong axit, phản ứng thủy phân thuận nghịch nên este không hết. Trong kiềm, phản ứng xà phòng hóa một chiều, sản phẩm đều tan trong nước.",
+        "an_toan": ["Đeo kính bảo hộ và găng tay", "Este dễ cháy: đun cách thủy, không đun trực tiếp trên lửa"],
+    },
     "este_hoa": {
         "kw": [["etyl axetat"], ["etyl acetat"], ["este hoa"], ["ch3cooh", "c2h5oh"], ["axit axetic", "ancol etylic"], ["axit axetic", " etanol"], ["axit axetic", "etylic"]],
         "ten": "Điều chế etyl axetat trong phòng thí nghiệm",
@@ -7930,8 +8603,11 @@ SIM_BUILTINS = {
              "hanh_dong": [{"loai": "chung_cat", "dung_cu": "A", "luong": 0.8, "thoi_gian": 7, "nhiet": 77}]},
             {"tieu_de": "Kết thúc", "thoi_gian": 5, "mo_ta": "Tắt đèn cồn, để bộ dụng cụ nguội rồi mới tháo ra.",
              "hanh_dong": [{"loai": "dun_nong", "bat": False, "dung_cu": "A"}, {"loai": "sui_bot", "dung_cu": "A", "cuong_do": 0, "dong_thoi": True}]},
+            {"tieu_de": "Tách lớp este", "thoi_gian": 9, "mo_ta": "Thêm dung dịch NaCl bão hòa vào bình hứng rồi để yên. Chất lỏng tách thành hai lớp: etyl axetat nhẹ hơn, ít tan nên nổi lên trên.",
+             "hanh_dong": [{"loai": "them_long", "dung_cu": "hung", "chat": "dd NaCl bão hòa", "mau": "#f1f8fb", "muc": 0.25, "thoi_gian": 2.5},
+                           {"loai": "tach_lop", "dung_cu": "hung", "thoi_gian": 5, "lop": [{"chat": "Este (lớp trên)", "mau": "#f6efc9", "ti_le": 2}, {"chat": "dd NaCl (lớp dưới)", "mau": "#bfe0f5", "ti_le": 3}]}]},
         ],
-        "hien_tuong": ["Hỗn hợp sôi, hơi bay lên theo ống dẫn vào ống sinh hàn", "Nhiệt kế chỉ khoảng 77°C", "Chất lỏng ngưng tụ, nhỏ giọt vào bình hứng", "Sản phẩm là chất lỏng không màu, có mùi thơm ngọt đặc trưng của etyl axetat"],
+        "hien_tuong": ["Hỗn hợp sôi, hơi bay lên theo ống dẫn vào ống sinh hàn", "Nhiệt kế chỉ khoảng 77°C", "Chất lỏng ngưng tụ, nhỏ giọt vào bình hứng", "Thêm NaCl bão hòa: tách hai lớp, este không màu mùi thơm ở trên"],
         "phuong_trinh": "CH3COOH + C2H5OH ⇌ CH3COOC2H5 + H2O (H2SO4 đặc, t°)",
         "ct": {"trai": ["CH3-C(=O)-OH", "H-O-C2H5"], "phai": ["CH3-C(=O)-O-C2H5", "H2O"], "mui_ten": "thuan_nghich", "tren": "t°", "duoi": "H2SO4 đặc", "ghi_chu": "Mùi thơm ngọt đặc trưng"},
         "chat_tham_gia": [_sp(1, "CH3COOH", "CC(=O)O"), _sp(1, "C2H5OH", "CCO")], "san_pham": [_sp(1, "CH3COOC2H5", "CCOC(C)=O"), _sp(1, "H2O", "O")],
@@ -8043,7 +8719,7 @@ function vIndex(id) { const k = VS.findIndex(v => v.id === id); return k >= 0 ? 
 
 // ---------- kịch bản thời gian ----------
 const narrDur = (txt) => String(txt || "").length / 15 + 1.0;   // ước lượng khi chưa có tệp giọng đọc
-const BLOCK = { lap_chung_cat: 2.5, chung_cat: 6, them_long: 2.6, them_ran: 1.8, dun_nong: 2.6, doi_mau: 3, doi_mau_ran: 3, ket_tua: 2.8, tan: 3, thu_khi: 4, que_dom: 3.2 };
+const BLOCK = { lap_chung_cat: 2.5, chung_cat: 6, them_long: 2.6, them_ran: 1.8, dun_nong: 2.6, doi_mau: 3, doi_mau_ran: 3, ket_tua: 2.8, tan: 3, thu_khi: 4, que_dom: 3.2, tach_lop: 5, tron_lop: 3 };
 const steps = (D.buoc || []).map(s => Object.assign({}, s));
 const LEAD = 1.0;   // 1 giây đầu: cô bước vào bàn thí nghiệm
 const events = []; let T = LEAD;
@@ -8071,21 +8747,29 @@ steps.push(endCard); const TOTAL = endCard.t1;
 
 // ---------- trạng thái tại thời điểm t ----------
 function stateAt(t) {
-  const vs = VS.map(() => ({ vol: 0, col: [235, 240, 255], solid: null, scol: null, ssize: 1, pr: 0, prcol: [255, 255, 255], rate: 0, items: [], prNew: 0, fx: [] }));
+  const vs = VS.map(() => ({ vol: 0, col: [235, 240, 255], solid: null, scol: null, ssize: 1, pr: 0, prcol: [255, 255, 255], rate: 0, items: [], prNew: 0, fx: [], layers: null, q: 1, emu: 0, shake: 0, mixc: null }));
+  const rcv = { vol: 0, col: [235, 240, 255], layers: null, q: 1, emu: 0, shake: 0, mixc: null };   // bình hứng của bộ chưng cất (dung_cu = "hung")
   let asm = 0, dVol = 0, dOn = false, temp = 28, lamp = false, gasVol = 0, gasCol = hex2(GAS && GAS.mau || "#d3dfe5"), splint = null, gasOn = false, capOn = false, lift = 0;
   for (let ei = 0; ei < events.length; ei++) {
     const e = events[ei]; if (t < e.t0) continue;
-    const p = clamp((t - e.t0) / (e.t1 - e.t0)), k = vIndex(e.dung_cu), v = vs[k] || vs[0]; if (!v) continue;
+    const p = clamp((t - e.t0) / (e.t1 - e.t0)), k = vIndex(e.dung_cu), hung = e.dung_cu === "hung", v = hung ? rcv : (vs[k] || vs[0]); if (!v) continue;
+    if (hung && !v.filled) { v.filled = true; v.vol = dVol * .62; v.col = [191, 224, 245]; }
+    if (hung && e.loai === "them_long") { const dv = clamp(+e.muc || .2, .03, .5) * p; v.pour = p > 0 && p < 1 ? hex2(e.mau || "#d9ebf4") : null; if (!v.layers) v.vol = clamp(v.vol + dv, 0, .95); else { v.layers[0].vol += Math.min(dv, .95 - v.vol); v.vol = sumVol(v.layers); } continue; }
     switch (e.loai) {
+      case "tach_lop": applySplit(v, e, p); break;
+      case "tron_lop": if (p > 0) { const c = hex2(e.mau || "#f1f8fb"), u = ease(p); if (v.layers) { v.layers.forEach(l => { l.col = mixc(l.col, c, u); }); v.emu = Math.sin(Math.PI * p) * .8; v.q = 1 - u; v.mixc = c; if (p >= 1) { v.layers = null; v.col = c; v.emu = 0; v.q = 1; v.items = ["Dung dịch đồng nhất"]; } } else v.col = mixc(v.col, c, u); } break;
       case "them_long": {
         const dv = clamp(+e.muc || .3, .03, .85) * (TEACH_ON ? dripP(e, t) : p), v0 = v.vol, c1 = hex2(e.mau || "#d9ebf4");
-        v.col = v0 + dv > 0 ? mixc(v.col, c1, v0 < .001 ? 1 : dv / (v0 + dv)) : c1; v.vol = clamp(v0 + dv, 0, .95);
+        if ((e.lop === "tren" || e.lop === "duoi") && (v.layers || v0 > .001)) {   // chất lỏng không tan: tạo lớp riêng
+          if (dv > 0) { if (!v.layers) v.layers = [{ vol: v0, col: v.col, chat: v.items[v.items.length - 1] || "" }]; const nl = { vol: Math.min(dv, .95 - v0), col: c1, chat: e.chat }; if (e.lop === "tren") v.layers.push(nl); else v.layers.unshift(nl); v.vol = sumVol(v.layers); }
+        } else if (v.layers) { v.layers[0].vol += Math.min(dv, .95 - v0); v.vol = sumVol(v.layers); }
+        else { v.col = v0 + dv > 0 ? mixc(v.col, c1, v0 < .001 ? 1 : dv / (v0 + dv)) : c1; v.vol = clamp(v0 + dv, 0, .95); }
         if (p < 1) v.fx.push({ t: "long", c: c1, p, id: ei }); if (p > .5 && !v.items.includes(e.chat)) v.items.push(e.chat); break; }
       case "them_ran": {
         let sp = p; if (TEACH_ON) { const tr = relT(e); if (t - e.t0 < tr) { v.ranPend = true; break; } sp = clamp((t - e.t0 - tr) / 1.2); }   // chỉ rơi khi cô buông tay
         v.solid = e.kieu || "vien"; v.scol = hex2(e.mau || "#999999"); v.ssize = 1; v.sp = sp;
         if (sp < 1) v.fx.push({ t: "ran", c: v.scol, p: sp, kieu: v.solid, id: ei }); if (sp > .5 && !v.items.includes(e.chat)) v.items.push(e.chat); break; }
-      case "doi_mau": v.col = mixc(v.col, hex2(e.mau || "#ffffff"), ease(p)); break;
+      case "doi_mau": v.col = mixc(v.col, hex2(e.mau || "#ffffff"), ease(p)); if (v.layers) v.layers.forEach(l => { l.col = mixc(l.col, hex2(e.mau || "#ffffff"), ease(p)); }); break;
       case "doi_mau_ran": if (v.scol) v.scol = mixc(v.scol, hex2(e.mau || "#999999"), ease(p)); break;
       case "ket_tua": v.prcol = hex2(e.mau || "#ffffff"); v.pr = clamp(v.pr + clamp(+e.luong || .5) * p * 1, 0, 1); if (p < 1) { v.prNew = p; v.fx.push({ t: "tua", p, id: ei }); } if (p > .5 && e.chat && !v.items.includes(e.chat)) v.items.push(e.chat); break;
       case "sui_bot": if (TEACH_ON && v.ranPend) break; v.rate = clamp(+e.cuong_do || 0); break;
@@ -8097,7 +8781,50 @@ function stateAt(t) {
       case "que_dom": { if (TEACH_ON) { const si = splintInfo(e, t); lift = si.lift; splint = si.vis ? { p, kq: e.ket_qua || "bung_chay", id: ei, eh: si.eh } : null; } else splint = { p, kq: e.ket_qua || "bung_chay", id: ei }; break; }
     }
   }
-  return { vs, lamp, gasVol, gasCol, splint, gasOn, capOn, lift, asm, dVol, dOn, temp, water: asm > .99 && lamp };
+  return { vs, rcv, lamp, gasVol, gasCol, splint, gasOn, capOn, lift, asm, dVol, dOn, temp, water: asm > .99 && lamp };
+}
+
+// ---------- tách lớp chất lỏng ----------
+const sumVol = (ls) => ls.reduce((a, l) => a + l.vol, 0);
+// e.lop: danh sách lớp từ TRÊN xuống DƯỚI; e.lac = true thì lắc tạo nhũ tương trước rồi mới để yên tách lớp
+function applySplit(v, e, p) {
+  const spec = (e.lop || []).slice().reverse(); if (!spec.length || v.vol < .002 || p <= 0) return;
+  const tot = spec.reduce((a, l) => a + (+l.ti_le || 1), 0), old = v.layers ? mixedCol(v.layers) : v.col;
+  const sh = e.lac ? .35 : 0, q = ease(clamp((p - sh) / (1 - sh)));
+  v.layers = spec.map(l => ({ vol: v.vol * (+l.ti_le || 1) / tot, col: hex2(l.mau || "#f1f8fb"), chat: l.chat || "" }));
+  v.mixc = old; v.q = q; v.shake = e.lac && p < sh ? Math.sin(Math.PI * p / sh) : 0;
+  v.emu = p >= 1 ? 0 : p < sh ? clamp(p / sh * 1.6) : 1 - q;
+}
+function mixedCol(ls) { const tot = sumVol(ls) || 1; let c = [0, 0, 0]; ls.forEach(l => { c = [c[0] + l.col[0] * l.vol / tot, c[1] + l.col[1] * l.vol / tot, c[2] + l.col[2] * l.vol / tot]; }); return c; }
+// hai lớp không màu cạnh nhau vẫn phải phân biệt được: xen kẽ hai sắc xanh nhạt
+const layerCol = (c, i) => (c[0] + c[1] + c[2]) / 3 > 225 ? (i % 2 ? [222, 239, 250] : [160, 208, 238]) : c;
+// vẽ các lớp trong khung đã clip: bottom = đáy, hPer = số điểm ảnh ứng với một đơn vị thể tích
+function drawLayers(st, x, halfSpan, bottom, hPer, t) {
+  const ls = st.layers, q = st.q, mix = st.mixc ? layerCol(st.mixc, 0) : mixedCol(ls); let y = bottom;
+  const top = bottom - st.vol * hPer;
+  ls.forEach((l, i) => {
+    const h = l.vol * hPer, c = mixc(mix, layerCol(l.col, i), q);
+    g.fillStyle = rgba(c, .94); g.fillRect(x - halfSpan, y - h, halfSpan * 2, h + (i ? 1 : 6)); y -= h;
+  });
+  if (st.emu > .02) {   // giọt chất lỏng phân tán: giọt nặng lắng xuống, giọt nhẹ nổi lên
+    const hh = Math.max(8, bottom - top - 6), n = Math.round(70 * st.emu);
+    for (let i = 0; i < n; i++) { const j = i % ls.length, up = j >= ls.length / 2, sp = 14 + rnd(i + 31) * 30, ph = (t * sp + rnd(i + 7) * hh) % hh, px = x + (rnd(i + 3) - .5) * halfSpan * 1.3 + (st.shake ? Math.sin(t * 19 + i) * 5 : 0);
+      g.fillStyle = rgba(layerCol(ls[j].col, j), .95); g.strokeStyle = "rgba(26,43,107,.4)"; g.lineWidth = 1; g.beginPath(); g.arc(px, up ? bottom - 3 - ph : top + 3 + ph, 1.8 + rnd(i + 11) * 3, 0, 7); g.fill(); g.stroke(); }
+  }
+  // mặt phân cách giữa các lớp và mặt thoáng
+  y = bottom;
+  ls.forEach((l, i) => { y -= l.vol * hPer; if (i === ls.length - 1) return; g.strokeStyle = `rgba(26,43,107,${.75 * q})`; g.lineWidth = 2; g.beginPath(); for (let k = 0; k <= 24; k++) { const xx = x - halfSpan + halfSpan * 2 * k / 24; g.lineTo(xx, y + Math.sin(t * 3 + k * .9) * (.8 + 3 * (1 - q))); } g.stroke(); });
+  g.strokeStyle = "rgba(255,255,255,.95)"; g.lineWidth = 3; g.beginPath(); g.moveTo(x - halfSpan, top + 1.5); g.lineTo(x + halfSpan, top + 1.5); g.stroke();
+}
+// nhãn riêng cho từng lớp, xếp so le để không đè nhau
+function layerLabels(v, st) {
+  const G = v.geo; g.font = `bold 14px ${FONT}`; const texts = st.layers.map((l, i) => sub(String(l.chat).slice(0, 30)) + (st.layers.length < 2 ? "" : i === 0 ? " (lớp dưới)" : i === st.layers.length - 1 ? " (lớp trên)" : " (lớp giữa)")), mw = Math.max(...texts.map(s => g.measureText(s).width));
+  let dir = 1, tx = v.x + G.w / 2 + 34; if (tx + mw > W - 8) { dir = -1; tx = v.x - G.w / 2 - 34; }
+  let y = v.base - 5; const mids = st.layers.map(l => { const h = l.vol * G.cap, m = y - h / 2; y -= h; return m; });
+  let prev = 1e9; const ys = mids.map(m => { const ly = Math.min(m, prev - 21); prev = ly; return ly; });
+  g.textAlign = dir > 0 ? "left" : "right";
+  texts.forEach((s, i) => { if (!s) return; g.fillStyle = NAVY; g.font = `bold 14px ${FONT}`; g.textAlign = dir > 0 ? "left" : "right"; g.fillText(s, tx, ys[i] + 5);
+    g.strokeStyle = NAVY; g.lineWidth = 1.6; g.beginPath(); g.moveTo(tx - dir * 6, ys[i]); g.lineTo(v.x + dir * (G.w / 2 + 12), ys[i]); g.stroke(); arrowTo(v.x + dir * (G.w / 2 + 12), ys[i], v.x + dir * Math.max(6, halfW(v, mids[i]) - 12), mids[i]); });
 }
 
 // ---------- vẽ (phong cách phẳng: nền trắng, nét xanh navy) ----------
@@ -8169,9 +8896,11 @@ function drawStandsFront() {
 }
 function drawGlass(v, st, t) {
   const path = outline(v), G = v.geo, b = v.base, x = v.x;
+  g.save(); if (st.shake > .01) g.translate(Math.sin(t * 24) * 7 * st.shake, 0);   // lắc dụng cụ
   g.save(); g.clip(path);
   g.fillStyle = GLASS; g.fillRect(x - G.w, b - G.h - 4, G.w * 2, G.h + 8);
-  if (st.vol > 0.002) {
+  if (st.layers) drawLayers(st, x, G.w, b - 5, G.cap, t);
+  else if (st.vol > 0.002) {
     const sy = surfaceY(v, st.vol), c = tint(st.col);
     g.fillStyle = rgba(c, .94); g.fillRect(x - G.w, sy, G.w * 2, b - sy + 4);
     g.strokeStyle = rgba(mixc(c, [255, 255, 255], .6), 1); g.lineWidth = 3; g.beginPath(); g.moveTo(x - G.w, sy + 1.5); g.lineTo(x + G.w, sy + 1.5); g.stroke();
@@ -8202,6 +8931,7 @@ function drawGlass(v, st, t) {
   g.strokeStyle = NAVY; g.lineWidth = 3.2; g.lineJoin = "round"; g.lineCap = "round"; g.stroke(path);
   if (v.loai === "coc" || v.loai === "ong_nghiem") { g.lineWidth = 3.2; g.beginPath(); g.moveTo(x - G.w / 2 - 4, b - G.h); g.lineTo(x + G.w / 2 + 4, b - G.h); g.stroke(); }
   g.strokeStyle = "rgba(255,255,255,.8)"; g.lineWidth = 3; g.beginPath(); g.moveTo(x - G.w / 2 + 11, b - G.h + 26); g.lineTo(x - G.w / 2 + 11, b - 42); g.stroke();
+  g.restore();
 }
 function drawFx(v, st, t) { // dòng chảy, giọt, vật rơi
   const x = v.x, top = v.base - v.geo.h;
@@ -8261,8 +8991,11 @@ function drawDistBack(st, t) {
   // khối đỡ + bình hứng
   g.fillStyle = BLK; rrect(RCV.x - 72, 358, 144, 40, 4); g.fill();
   const rp = rcvPath(); g.save(); g.clip(rp); g.fillStyle = GLASS; g.fillRect(RCV.x - 60, RCV.top - 4, 120, 120);
-  if (st.dVol > .01) { const ly = RCV.base - 4 - st.dVol * 50; g.fillStyle = "#bfe0f5"; g.fillRect(RCV.x - 60, ly, 120, RCV.base - ly + 4); g.fillStyle = "rgba(255,255,255,.7)"; g.fillRect(RCV.x - 60, ly, 120, 3); }
+  if (st.rcv.layers) drawLayers(st.rcv, RCV.x, 60, RCV.base - 4, 80, t);
+  else if (st.rcv.filled) { const ly = RCV.base - 4 - st.rcv.vol * 80; g.fillStyle = "#bfe0f5"; g.fillRect(RCV.x - 60, ly, 120, RCV.base - ly + 4); g.fillStyle = "rgba(255,255,255,.7)"; g.fillRect(RCV.x - 60, ly, 120, 3); }
+  else if (st.dVol > .01) { const ly = RCV.base - 4 - st.dVol * 50; g.fillStyle = "#bfe0f5"; g.fillRect(RCV.x - 60, ly, 120, RCV.base - ly + 4); g.fillStyle = "rgba(255,255,255,.7)"; g.fillRect(RCV.x - 60, ly, 120, 3); }
   g.restore(); g.strokeStyle = NAVY; g.lineWidth = 3.2; g.lineJoin = "round"; g.stroke(rp);
+  if (st.rcv.pour) for (let k = 0; k < 4; k++) { const ph = (t * 1.6 + k / 4) % 1; g.fillStyle = rgba(tint(st.rcv.pour), .95); g.beginPath(); g.ellipse(RCV.x + 9, RCV.top - 34 + ph * 80, 2.8, 4.6, 0, 0, 7); g.fill(); }
   g.strokeStyle = "rgba(255,255,255,.8)"; g.lineWidth = 3; g.beginPath(); g.moveTo(RCV.x - 33, RCV.base - 44); g.lineTo(RCV.x - 33, RCV.base - 14); g.stroke();
   // ống sinh hàn
   g.save(); g.translate(CD.ax, CD.ay); g.rotate(ang); g.lineJoin = "round";
@@ -8305,7 +9038,8 @@ function drawDistFront(st, t) {
   g.fillStyle = "#fff"; g.strokeStyle = NAVY; g.lineWidth = 3.5; g.beginPath(); g.arc(cx, cy, r, 0, 7); g.fill(); g.stroke();
   g.fillStyle = NAVY; g.font = `bold 28px ${FONT}`; g.textAlign = "center"; g.fillText(Math.round(st.temp) + "°C", cx, cy + 10); g.globalAlpha = 1;
   // nhãn bình hứng
-  if (st.dVol > .06) { const ly = Math.min(RCV.base - 4 - st.dVol * 50 + 10, RCV.base - 16); g.fillStyle = NAVY; g.font = `bold 14px ${FONT}`; g.textAlign = "left"; g.fillText(sub(DIST.san_pham || "Sản phẩm"), RCV.x + 82, ly + 5); arrowTo(RCV.x + 76, ly, RCV.x + 30, ly); }
+  if (st.rcv.layers) { let y = RCV.base - 4; let prev = 1e9; st.rcv.layers.forEach(l => { const h = l.vol * 80, mid = y - h / 2, ly = Math.min(mid, prev - 20); y -= h; prev = ly; g.fillStyle = NAVY; g.font = `bold 14px ${FONT}`; g.textAlign = "left"; g.fillText(sub(String(l.chat).slice(0, 26)), RCV.x + 66, ly + 5); arrowTo(RCV.x + 60, ly, RCV.x + 30, mid); }); }
+  else if (st.dVol > .06) { const ly = Math.min(RCV.base - 4 - st.dVol * 50 + 10, RCV.base - 16); g.fillStyle = NAVY; g.font = `bold 14px ${FONT}`; g.textAlign = "left"; g.fillText(sub(DIST.san_pham || "Sản phẩm"), RCV.x + 82, ly + 5); arrowTo(RCV.x + 76, ly, RCV.x + 30, ly); }
 }
 // nhãn có mũi tên chỉ vào chất trong dụng cụ
 function labelBlock(lines, v, st) {
@@ -8445,7 +9179,7 @@ function stationX(e) {
   return clamp(x, 100, 860);
 }
 function targetX(e) { return (e.loai === "que_dom" || e.loai === "thu_khi") ? (JAR ? JAR.x : 650) : e.loai === "dun_nong" ? lampX() : (VS[vIndex(e.dung_cu)] || { x: 480 }).x; }
-const TASKS = events.filter(e => MANUAL[e.loai]).map(e => ({ e, x: stationX(e), t0: e.t0, t1: e.t1 })).sort((a, b) => a.t0 - b.t0);
+const TASKS = events.filter(e => MANUAL[e.loai] && e.dung_cu !== "hung").map(e => ({ e, x: stationX(e), t0: e.t0, t1: e.t1 })).sort((a, b) => a.t0 - b.t0);
 const HOME = TASKS.length ? Math.max(-70, TASKS[0].x - 330) : clamp((VS[0] ? VS[0].x : 480) - 125, 100, 860);
 const WALK = [];
 (function () {
@@ -8472,6 +9206,7 @@ function lastTask(t) { let best = null; for (const k of TASKS) if (k.t0 - .6 <= 
 function focusPt(t) {
   let e = null; for (const x of events) if (x.t0 <= t + .05 && (!e || x.t0 >= e.t0)) e = x;
   if (!e) e = events[0]; if (!e) return { x: 480, y: 250 };
+  if (e.dung_cu === "hung") return { x: RCV.x, y: 310 };
   if (e.loai === "que_dom" || e.loai === "thu_khi") return { x: JAR ? JAR.x : 650, y: 300 };
   if (e.loai === "dun_nong") return { x: lampX(), y: 352 };
   if (e.loai === "chung_cat") return { x: RCV.x - 80, y: 250 };
@@ -8710,7 +9445,8 @@ function render(t, ta) {
   VS.forEach((v, i) => {
     g.textAlign = "center"; g.fillStyle = NAVY; g.font = `bold 13px ${FONT}`; g.fillText(v.nhan || v.id, v.x, 417);
     const its = st.vs[i].items.slice(0, 3);
-    if (its.length && !(POSE && POSE.busyV === i)) labelBlock(its.map(s => sub(String(s).slice(0, 24))), v, st.vs[i]);
+    if (st.vs[i].layers) { if (!(POSE && POSE.busyV === i)) layerLabels(v, st.vs[i]); }
+    else if (its.length && !(POSE && POSE.busyV === i)) labelBlock(its.map(s => sub(String(s).slice(0, 24))), v, st.vs[i]);
   });
   if (POSE) drawTeacherFront(POSE, ta);
   drawHud(t); if (steps[curStep(t)].end) drawEnd(t);
@@ -8720,8 +9456,24 @@ function render(t, ta) {
 let playing = false, last = 0, speed = 1, recording = null, AMB = 0;
 let AC = null, master = null, sfxBus = null, narBus = null, rdest = null, noiseBuf = null, flame = null, sfxOn = true, narrOn = true;
 const bufs = {};
+// iPhone/iPad: phải mở khóa âm thanh ngay trong lúc chạm, và không để công tắc im lặng tắt tiếng
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+let silent = null, ttsReady = false;
+function unlockIOS() {
+  try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) { }
+  if (!IOS) return;
+  if (!silent) {
+    const n = 8000, d = new DataView(new ArrayBuffer(44 + n)), w = (o, t) => { for (let i = 0; i < t.length; i++) d.setUint8(o + i, t.charCodeAt(i)); };
+    w(0, "RIFF"); d.setUint32(4, 36 + n, true); w(8, "WAVEfmt "); d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 1, true); d.setUint32(24, 8000, true); d.setUint32(28, 8000, true); d.setUint16(32, 1, true); d.setUint16(34, 8, true); w(36, "data"); d.setUint32(40, n, true);
+    for (let i = 0; i < n; i++) d.setUint8(44 + i, 128);
+    silent = new Audio(URL.createObjectURL(new Blob([d.buffer], { type: "audio/wav" }))); silent.loop = true; silent.setAttribute("playsinline", "");
+  }
+  silent.play().catch(() => { });
+  if (!ttsReady && "speechSynthesis" in window) { ttsReady = true; const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); }
+}
 function initAudio() {
-  if (AC) { if (AC.state === "suspended") AC.resume(); return; }
+  unlockIOS();
+  if (AC) { if (AC.state !== "running") AC.resume(); return; }
   try {
     AC = new (window.AudioContext || window.webkitAudioContext)();
     master = AC.createGain(); master.gain.value = .95; master.connect(AC.destination);
@@ -8729,6 +9481,7 @@ function initAudio() {
     sfxBus = AC.createGain(); sfxBus.gain.value = steps.some(s => s.am) ? .45 : 1; sfxBus.connect(master);   // hiệu ứng nhỏ lại khi có giọng đọc
     narBus = AC.createGain(); narBus.gain.value = 1; narBus.connect(master);
     try { an = AC.createAnalyser(); an.fftSize = 512; anBuf = new Uint8Array(an.fftSize); narBus.connect(an); } catch (e) { an = null; }
+    if (AC.state !== "running") AC.resume();
     noiseBuf = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
     const src = AC.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
     const lp = AC.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 520; flame = AC.createGain(); flame.gain.value = 0;
@@ -8875,7 +9628,7 @@ setT(0); requestAnimationFrame(tick);
 </script></body></html>
 '''
 
-SIM_EXAMPLES = ["Kẽm + dung dịch HCl", "CuSO4 + NaOH", "AgNO3 + NaCl", "Nhiệt phân KMnO4 thu khí oxi", "Sắt + dung dịch CuSO4", "Trung hòa NaOH bằng HCl (phenolphtalein)", "Điều chế etyl axetat"]
+SIM_EXAMPLES = ["Điều chế etyl axetat", "Thủy phân etyl axetat", "Chiết brom bằng hexan", "Nitrobenzen", "Anilin + HCl + NaOH", "Phenol + NaOH + CO2", "Ba lớp chất lỏng"]
 SIM_PROMPT = """Bạn là giáo viên Hóa học trung học phổ thông ở Việt Nam. Hãy lập KỊCH BẢN MÔ PHỎNG THÍ NGHIỆM cho yêu cầu: "__Q__".
 Kịch bản này sẽ được máy dựng thành phim hoạt hình nên phải rõ ràng, cụ thể, đúng hiện tượng thật.
 Chỉ trả về MỘT đối tượng JSON, không markdown:
@@ -8905,8 +9658,13 @@ Các hành động hợp lệ trong "hanh_dong" (mỗi hành động là một �
 - que_dom: thử khí bằng que đóm {"loai":"que_dom","ket_qua":"bung_chay | no_nho | tat"}
 - lap_chung_cat: lắp nút cao su, nhiệt kế, ống sinh hàn và bình hứng (chỉ khi có "chung_cat") {"loai":"lap_chung_cat","dung_cu":"A","thoi_gian":3}
 - chung_cat: hơi sản phẩm ngưng tụ trong ống sinh hàn và nhỏ giọt vào bình hứng, nhiệt kế tăng đến nhiet (chỉ khi có "chung_cat") {"loai":"chung_cat","dung_cu":"A","luong":0.4-0.9,"thoi_gian":7}
+- Chất lỏng KHÔNG tan vào chất đang có trong dụng cụ: dùng them_long kèm "lop":"tren" (nhẹ hơn, nổi lên) hoặc "lop":"duoi" (nặng hơn, chìm xuống).
+- tach_lop: chất lỏng phân thành 2-4 lớp không tan vào nhau {"loai":"tach_lop","dung_cu":"A","lac":true hoặc false (lắc trước rồi để yên),"lop":[{"chat":"tên ngắn của lớp TRÊN CÙNG","mau":"#rrggbb","ti_le":1},{"chat":"lớp DƯỚI","mau":"#rrggbb","ti_le":2}],"thoi_gian":5}. "lop" liệt kê từ trên xuống dưới, "ti_le" là tỉ lệ thể tích.
+- tron_lop: các lớp tan hết thành một dung dịch đồng nhất {"loai":"tron_lop","dung_cu":"A","mau":"#rrggbb"}
+Có chưng cất và cần tách lớp sản phẩm trong bình hứng thì đặt "dung_cu":"hung".
 Có thể thêm "dong_thoi":true để một hành động chạy cùng lúc với hành động trước.
 Quy tắc:
+- TÁCH LỚP: mọi thí nghiệm có chất lỏng không tan vào nhau (trước, trong hoặc sau phản ứng) BẮT BUỘC thể hiện bằng them_long có "lop", tach_lop hoặc tron_lop, và ghi vào "hien_tuong" lớp nào ở trên, lớp nào ở dưới. Ví dụ: este, benzen, toluen, hexan, dầu ăn (nhẹ hơn nước, ở trên); nitrobenzen, brombenzen, CCl4, CHCl3, anilin (nặng hơn nước, ở dưới); este hóa thêm NaCl bão hòa; chiết brom hoặc iot bằng dung môi; thủy phân este (axit: vẫn còn lớp este mỏng, NaOH đun nóng: đồng nhất); anilin + HCl rồi thêm NaOH; natri phenolat + CO2. Không tạo lớp cho chất tan được vào nhau (ancol etylic, axit axetic, glixerol với nước).
 - Thí nghiệm điều chế hoặc tách chất lỏng bằng cách đun sôi rồi ngưng tụ (điều chế este, chưng cất...) thì dùng bộ chưng cất: dung_cu chỉ có MỘT binh_cau, có "chung_cat", không dùng "thu_khi"; thứ tự bước: them_long các chất, lap_chung_cat, dun_nong bật, chung_cat, dun_nong tắt. Các thí nghiệm khác không cần "chung_cat" và "ct" (để null).
 - Dùng tối đa 3 dụng cụ, 3-7 bước, mỗi bước 4-8 giây. Mô tả đúng thứ tự thao tác thật trong phòng thí nghiệm.
 - Màu sắc theo hiện tượng thật: Cu2+ xanh lam #2f8fe0; Fe2+ xanh lục nhạt #bfe6cf; Fe3+ vàng nâu #c98a2b; dung dịch KMnO4 tím #8e2f9e; I2 nâu #8b4513; Cu(OH)2 xanh lam #3a8de8; Fe(OH)3 nâu đỏ #a0522d; kết tủa trắng (AgCl, BaSO4, CaCO3) #fbfbf7; dung dịch không màu #f1f8fb; phenolphtalein trong bazơ hồng #f185c3; quỳ tím: axit đỏ #e0463a, bazơ xanh #2a6fe0.
@@ -8914,7 +9672,7 @@ Quy tắc:
 - Chỉ mô phỏng thí nghiệm có trong chương trình hoặc an toàn, quen thuộc. Nếu yêu cầu nguy hiểm (gây nổ, chất độc, ma túy, vũ khí) hoặc không phải thí nghiệm hóa học, trả {"tu_choi":"lý do ngắn bằng tiếng Việt"}.
 - Mọi chất người dùng nêu trong yêu cầu đều phải xuất hiện trong kịch bản, mỗi chất bằng một hành động them_long hoặc them_ran đúng thứ tự thao tác thật, không được bỏ chất nào. Nếu chất đó là dung dịch không màu (ví dụ dung dịch peptit, protein) thì thêm bằng them_long với màu #f1f8fb.\n- Phản ứng màu biure (dung dịch peptit từ 3 gốc amino axit trở lên hoặc protein + NaOH + vài giọt CuSO4) cho dung dịch màu tím #3b8ca6.\n- Không bịa hiện tượng. Nếu thí nghiệm cần điều kiện đặc biệt, nêu rõ trong mo_ta."""
 
-SIM_BLOCK = {"lap_chung_cat": 2.5, "chung_cat": 6, "them_long": 2.6, "them_ran": 1.8, "dun_nong": 2.6, "doi_mau": 3, "doi_mau_ran": 3, "ket_tua": 2.8, "tan": 3, "thu_khi": 4, "que_dom": 3.2}
+SIM_BLOCK = {"lap_chung_cat": 2.5, "chung_cat": 6, "them_long": 2.6, "them_ran": 1.8, "dun_nong": 2.6, "doi_mau": 3, "doi_mau_ran": 3, "ket_tua": 2.8, "tan": 3, "thu_khi": 4, "que_dom": 3.2, "tach_lop": 5, "tron_lop": 3}
 SIM_SAY = [("CH3COOC2H5", "ê tin a xê tát"), ("CH3COOH", "a xít a xê tíc"), ("C2H5OH", "ê ta nol"), ("H2SO4", "a xít sun phu ríc"), ("HCl", "a xít clo hi đríc"), ("Cu(OH)2", "đồng hai hi đrô xít"), ("NaOH", "na tri hi đrô xít"), ("CuSO4", "đồng hai sun phát"), ("FeSO4", "sắt hai sun phát"),
            ("Na2SO4", "na tri sun phát"), ("Na2CO3", "na tri các bô nát"), ("AgNO3", "bạc ni trát"), ("AgCl", "bạc clo rua"), ("NaCl", "na tri clo rua"), ("NaNO3", "na tri ni trát"), ("KMnO4", "ka li pê man ga nát"),
            ("K2MnO4", "ka li măng ga nát"), ("MnO2", "man gan đi ô xít"), ("ZnCl2", "kẽm clo rua"), ("CO2", "khí các bô níc"), ("H2O", "nước"), ("H2", "khí hi đrô"), ("O2", "khí ô xi"), ("Zn", "kẽm"), ("Fe", "sắt"), ("Cu", "đồng"), ("BaSO4", "ba ri sun phát"), ("BaCl2", "ba ri clo rua"), ("CaCO3", "can xi các bô nát"), ("CaCl2", "can xi clo rua"), ("H2S", "khí hi đrô sun phua rơ"), ("NH3", "a mô ni ác"), ("Cl2", "khí clo"), ("N2", "khí ni tơ"), ("HNO3", "a xít ni tríc"), ("H2CO3", "a xít các bô níc"), ("Fe2O3", "sắt ba ô xít"), ("CuO", "đồng hai ô xít"), ("KOH", "ka li hi đrô xít"), ("Ca(OH)2", "can xi hi đrô xít"), ("Fe(OH)3", "sắt ba hi đrô xít"), ("Fe(OH)2", "sắt hai hi đrô xít"), ("FeCl3", "sắt ba clo rua"), ("FeCl2", "sắt hai clo rua"), ("CuCl2", "đồng hai clo rua"), ("Al2O3", "nhôm ô xít"), ("Ag", "bạc"), ("Mg", "ma giê"), ("Al", "nhôm"), ("Na", "na tri"), ("K", "ka li"), ("ZnSO4", "kẽm sun phát"), ("MgSO4", "ma giê sun phát"), ("Al2(SO4)3", "nhôm sun phát"), ("Fe2(SO4)3", "sắt ba sun phát"), ("K2SO4", "ka li sun phát"), ("CaSO4", "can xi sun phát"), ("Pb(NO3)2", "chì hai ni trát"), ("Zn(NO3)2", "kẽm ni trát"), ("Cu(NO3)2", "đồng hai ni trát")]
@@ -9086,7 +9844,7 @@ def sim_auto_dur(s):
     return round(max(float(s.get("thoi_gian") or 4), tt + .9, speech) * 2) / 2
 
 _HEXC = re.compile(r"^#[0-9a-fA-F]{6}$")
-_SIM_TYPES = {"them_long", "them_ran", "doi_mau", "doi_mau_ran", "ket_tua", "sui_bot", "tan", "dun_nong", "thu_khi", "que_dom", "lap_chung_cat", "chung_cat"}
+_SIM_TYPES = {"them_long", "them_ran", "doi_mau", "doi_mau_ran", "ket_tua", "sui_bot", "tan", "dun_nong", "thu_khi", "que_dom", "lap_chung_cat", "chung_cat", "tach_lop", "tron_lop"}
 _CT_OK = re.compile(r"^[A-Za-z0-9()=\-\s]{1,40}$")
 
 
@@ -9157,11 +9915,21 @@ def sim_clean(raw):
             if not isinstance(a, dict) or a.get("loai") not in _SIM_TYPES:
                 continue
             t = a["loai"]
-            e = {"loai": t, "dung_cu": a.get("dung_cu") if a.get("dung_cu") in ids else ids[0], "chat": str(a.get("chat") or "")[:30], "dong_thoi": bool(a.get("dong_thoi"))}
+            e = {"loai": t, "dung_cu": a.get("dung_cu") if a.get("dung_cu") in ids or (dist and a.get("dung_cu") == "hung") else ids[0], "chat": str(a.get("chat") or "")[:30], "dong_thoi": bool(a.get("dong_thoi"))}
             if a.get("thoi_gian") is not None:
                 e["thoi_gian"] = _sim_num(a.get("thoi_gian"), .5, 10, 3)
             if t == "them_long":
                 e.update(mau=_sim_col(a.get("mau"), "#f1f8fb"), muc=_sim_num(a.get("muc"), .05, .8, .3))
+                if a.get("lop") in ("tren", "duoi"):
+                    e["lop"] = a["lop"]
+            elif t == "tach_lop":
+                layers = [{"chat": str(x.get("chat") or "")[:30], "mau": _sim_col(x.get("mau"), "#f1f8fb"), "ti_le": _sim_num(x.get("ti_le"), .1, 10, 1)}
+                          for x in (a.get("lop") if isinstance(a.get("lop"), list) else [])[:4] if isinstance(x, dict)]
+                if len(layers) < 2:
+                    continue
+                e.update(lop=layers, lac=bool(a.get("lac")))
+            elif t == "tron_lop":
+                e["mau"] = _sim_col(a.get("mau"), "#f1f8fb")
             elif t == "them_ran":
                 e.update(mau=_sim_col(a.get("mau"), "#b0bfbe"), kieu=a.get("kieu") if a.get("kieu") in ("vien", "bot", "dinh", "mieng") else "vien")
             elif t in ("doi_mau", "doi_mau_ran"):
@@ -9355,10 +10123,15 @@ def _sim_make(top, q):
 
 
 def _sim_ui(top):
-    voice_text_input("sim_q", "Thí nghiệm cần mô phỏng", "Ví dụ: cho kẽm vào dung dịch HCl và thu khí hiđro")
+    voice_text_input("sim_q", "Thí nghiệm cần mô phỏng", "Ví dụ: thủy phân etyl axetat trong môi trường axit")
     for row in range(0, len(SIM_EXAMPLES), 3):
         for c, e in zip(st.columns(3), SIM_EXAMPLES[row:row + 3]):
             c.button(e, key=f"sim_ex_{row}_{e[:6]}", on_click=_sim_set, args=(e,), width="stretch")
+    with st.expander("⚗️ Phễu chiết: xem rõ từng thí nghiệm tách lớp"):
+        if hasattr(st, "iframe"):
+            st.iframe(tachlop.PAGE, height=tachlop.HEIGHT)
+        else:
+            components.html(tachlop.PAGE, height=tachlop.HEIGHT, scrolling=True)
     q = (st.session_state.get("sim_q") or "").strip()
     if st.button("Tạo mô phỏng", type="primary", disabled=not q, key="sim_go"):
         _sim_make(top, q)
@@ -10254,6 +11027,46 @@ def teacher_assign_ui():
         st.caption(tx("Chưa có bài nào.", "Nothing here yet."))
     for a in sub:                                   # cũ và mới cùng một danh sách, mới nhất trước
         _row(a)
+    bank_added_view_ui()
+
+
+def bank_added_view_ui():
+    """Xem toàn bộ chất đã thêm vào ngân hàng (kể cả dòng SMILES lỗi), đặt dưới danh sách Bài đã giao."""
+    try:
+        raw = hs.tbl_read(BANK_TABLE, BANK_HEAD, force=True)
+    except OSError:
+        st.error(hs.last_error)
+        return
+    rows = []
+    for r in raw:
+        r = list(r) + [""] * 4
+        nm, smi, al, ts = r[0].strip(), r[1].strip(), r[2].strip(), r[3].strip()
+        if not (nm or smi):
+            continue
+        mol = Chem.MolFromSmiles(smi) if smi else None
+        rows.append((nm, smi, al, ts, mol))
+    st.markdown("#### " + tx("Chất đã thêm vào ngân hàng", "Compounds added to the bank"))
+    st.caption(tx(f"Lưu ở: {'Google Sheets (giữ lâu dài)' if hs.backend_name() == 'Google Sheets' else 'tệp cục bộ (có thể mất khi app khởi động lại)'}. Chất thêm ở mục \"Quản lý ngân hàng chất\" ở trên sẽ hiện tại đây.",
+                  f"Stored in: {'Google Sheets (persistent)' if hs.backend_name() == 'Google Sheets' else 'local file (may be lost on restart)'}. Compounds added in the bank manager above appear here."))
+    if not rows:
+        st.info(tx("Chưa có chất nào được thêm. Nếu bạn đã thêm mà không thấy, có thể dữ liệu đã mất khi app khởi động lại "
+                   "(chưa cấu hình Google Sheets) hoặc chưa bấm nút Thêm chất.",
+                   "No compounds added yet. If you added some and they are missing, the data may have been lost on restart "
+                   "(Google Sheets not configured) or the Add button was not pressed."))
+        return
+    bad = [x for x in rows if x[4] is None]
+    with st.expander(tx(f"🧪 Chất đã thêm ({len(rows) - len(bad)})", f"🧪 Added compounds ({len(rows) - len(bad)})"), expanded=True):
+        for i, (nm, smi, al, ts, mol) in enumerate(rows):
+            if mol is None:
+                continue
+            c1, c2 = st.columns([1, 3], vertical_alignment="center")
+            c1.image(Draw.MolToImage(mol, size=(220, 150)))
+            c2.markdown(f"**{html.escape(nm)}** · {pretty(formula_of(mol))}\n\n`{smi}`"
+                        + (f"\n\n{tx('Tên khác', 'Other names')}: {html.escape(al)}" if al else "")
+                        + (f"\n\n🕒 {ts}" if ts else ""))
+    if bad:
+        st.warning(tx(f"⚠️ {len(bad)} dòng có SMILES không hợp lệ nên không dùng được: ", f"⚠️ {len(bad)} rows have invalid SMILES and are ignored: ")
+                   + "; ".join(f"{x[0]} (`{x[1]}`)" for x in bad))
 
 
 def _tests_overview(cls, tests, cat):
@@ -10300,6 +11113,139 @@ def _tests_overview(cls, tests, cat):
                            file_name=f"bang_diem_{cat}_{cls}.csv", mime="text/csv", key=f"tr_{cat}_dlall")
 
 
+# ---------------- Xuất bài nộp của học sinh: Word gọn đẹp + ZIP đặt tên Tên_Lớp ----------------
+def _fname_part(s):
+    s = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", str(s or "")).strip()
+    return re.sub(r"\s+", "_", s)[:60] or "hs"
+
+
+def _sub_label(m):
+    """('Lục Minh Hiếu test', 'LOP11A1') từ tệp nộp."""
+    n, c = cr.split_student(m["student"])
+    return n or "Học sinh", c or m["code"] or ""
+
+
+def _latest_per_student(files):
+    last = {}
+    for m in sorted(files, key=lambda x: x["ts"]):
+        last[hs.slug(m["student"]) or m["id"]] = m
+    return sorted(last.values(), key=lambda m: (_sub_label(m)[1].lower(), _sub_label(m)[0].lower()))
+
+
+def _sub_text(m, data):
+    """Chữ của bài nộp (txt/csv/docx/pdf); ảnh trả về None; loại khác trả về chuỗi báo."""
+    e = cr.ext_of(m["name"])
+    try:
+        if e in ("txt", "csv", "md"):
+            return data.decode("utf-8-sig", "replace")
+        if e == "docx":
+            return cr.docx_text(data)
+        if e == "pdf":
+            return cr.pdf_text(data)
+    except Exception:
+        pass
+    if e in cr.IMG_EXT:
+        return None
+    return "(Loại tệp này không đọc được nội dung, xem trong tệp ZIP.)"
+
+
+def build_submissions_docx(title, cls, items):
+    """items: [(meta, bytes)] -> .docx: mỗi học sinh một trang, có tên, lớp, giờ nộp và nội dung bài."""
+    from docx import Document
+    from docx.shared import Pt, Inches
+    doc = Document()
+    doc.styles["Normal"].font.name = "Times New Roman"
+    doc.styles["Normal"].font.size = Pt(12)
+    doc.add_heading(f"Bài nộp: {title}", 0)
+    doc.add_paragraph(f"Lớp {cls} · {len(items)} bài nộp")
+    for i, (m, data) in enumerate(items):
+        n, c = _sub_label(m)
+        if i:
+            doc.add_page_break()
+        doc.add_heading(f"{i + 1}. {n}" + (f" – {c}" if c else ""), 1)
+        p = doc.add_paragraph()
+        p.add_run(f"Tệp: {m['name']} · nộp lúc {m['ts']}").italic = True
+        txt = _sub_text(m, data)
+        if txt is None:
+            try:
+                doc.add_picture(io.BytesIO(data), width=Inches(5.5))
+            except Exception:
+                doc.add_paragraph("(Không chèn được ảnh, xem trong tệp ZIP.)")
+        else:
+            for line in (txt.splitlines() or [""]):
+                doc.add_paragraph(line)
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def build_submissions_zip(entries):
+    """entries: [(thư mục hoặc '', meta, bytes)] -> ZIP, tên tệp = Tên_Lớp.đuôi (trùng thì thêm giờ nộp)."""
+    import zipfile
+    buf, used = io.BytesIO(), set()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for folder, m, data in entries:
+            n, c = _sub_label(m)
+            ext = cr.ext_of(m["name"])
+            base = _fname_part(n) + (f"_{_fname_part(c)}" if c else "")
+            path = (f"{_fname_part(folder)}/" if folder else "") + base
+            if path.lower() in used:
+                path += "_" + re.sub(r"[^0-9]", "", m["ts"])[:12]
+            k, cand = 2, path
+            while cand.lower() in used:
+                cand, k = f"{path}_{k}", k + 1
+            used.add(cand.lower())
+            z.writestr(cand + (f".{ext}" if ext else ""), data)
+    return buf.getvalue()
+
+
+def submissions_export_ui(a, subf, cls, cat_asgs, key):
+    """Nút chuẩn bị rồi tải: Word (dễ đọc), ZIP của bài này, ZIP của mọi bài trong mục."""
+    only_last = st.checkbox(tx("Chỉ lấy bài nộp mới nhất của mỗi em", "Latest submission per student only"), value=True, key=f"{key}_last")
+    files = _latest_per_student(subf) if only_last else sorted(subf, key=lambda m: (_sub_label(m)[1].lower(), _sub_label(m)[0].lower(), m["ts"]))
+    sig = (a["id"], only_last, tuple(m["id"] for m in files))
+    ck = f"_exp_{key}"
+    c1, c2 = st.columns(2)
+    if c1.button(tx("📄 Chuẩn bị Word + ZIP của bài này", "📄 Prepare Word + ZIP for this assignment"), key=f"{key}_prep"):
+        try:
+            with st.spinner(tx("Đang đọc các tệp…", "Reading files…")):
+                data = cr.read_files_bulk(cur_auth(), files)
+                items = [(m, data[m["id"]]) for m in files if m["id"] in data]
+                st.session_state[ck] = {"sig": sig, "n": len(items),
+                                        "docx": build_submissions_docx(a["title"], cls, items),
+                                        "zip": build_submissions_zip([("", m, d) for m, d in items])}
+        except (OSError, cr.Denied) as e:
+            st.error(str(e) if isinstance(e, cr.Denied) else hs.last_error)
+        except ImportError:
+            st.error(tx("Máy chủ chưa cài python-docx. Thêm dòng python-docx vào requirements.txt rồi khởi động lại app.", "python-docx is not installed (add it to requirements.txt)."))
+    ex = st.session_state.get(ck)
+    if ex and ex["sig"] == sig:
+        stem = f"{_fname_part(cls)}_{_fname_part(a['title'])}"
+        d1, d2 = st.columns(2)
+        d1.download_button(tx(f"⬇️ Tải Word ({ex['n']} bài)", f"⬇️ Download Word ({ex['n']})"), ex["docx"], file_name=f"{stem}.docx",
+                           mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", key=f"{key}_dw")
+        d2.download_button(tx(f"⬇️ Tải ZIP ({ex['n']} tệp, tên Tên_Lớp)", f"⬇️ Download ZIP ({ex['n']} files)"), ex["zip"], file_name=f"{stem}.zip", mime="application/zip", key=f"{key}_dz")
+    elif ex:
+        st.caption(tx("Danh sách bài nộp đã thay đổi, bấm Chuẩn bị lại.", "Submissions changed, prepare again."))
+    if len(cat_asgs) > 1 and c2.button(tx("📦 Chuẩn bị ZIP tất cả bài trong mục này", "📦 Prepare ZIP of every assignment here"), key=f"{key}_prepall"):
+        try:
+            with st.spinner(tx("Đang gom bài nộp của cả mục…", "Collecting…")):
+                per = [(x, cr.list_files(cur_auth(), x["id"], kind=cr.SUBF)) for x in cat_asgs]
+                per = [(x, _latest_per_student(f) if only_last else f) for x, f in per if f]
+                data = cr.read_files_bulk(cur_auth(), [m for _, f in per for m in f])
+                ents = [(f"{x['title']} ({x['created'][:10]})", m, data[m["id"]]) for x, f in per for m in f if m["id"] in data]
+                st.session_state[ck + "_all"] = {"n": len(ents), "zip": build_submissions_zip(ents)} if ents else {"n": 0}
+        except (OSError, cr.Denied) as e:
+            st.error(str(e) if isinstance(e, cr.Denied) else hs.last_error)
+    ea = st.session_state.get(ck + "_all")
+    if ea is not None and len(cat_asgs) > 1:
+        if ea["n"]:
+            st.download_button(tx(f"⬇️ Tải ZIP tất cả ({ea['n']} tệp, mỗi bài một thư mục)", f"⬇️ Download all ({ea['n']} files)"), ea["zip"],
+                               file_name=f"{_fname_part(cls)}_tat_ca_bai_nop.zip", mime="application/zip", key=f"{key}_dall")
+        else:
+            st.caption(tx("Chưa có tệp nộp nào trong mục này.", "No submitted files in this section yet."))
+
+
 def teacher_results_ui(cat=cr.TEST):
     """Kết quả học sinh theo loại bài: cat = kiểm tra hoặc luyện tập."""
     ttl = tx("kiểm tra", "tests") if cat == cr.TEST else tx("luyện tập", "practice")
@@ -10326,6 +11272,8 @@ def teacher_results_ui(cat=cr.TEST):
         subf = []
     with st.expander(tx(f"📥 Tệp học sinh nộp ({len(subf)})", f"📥 Files submitted by students ({len(subf)})"), expanded=bool(subf)):
         if subf:
+            submissions_export_ui(a, subf, cls, asgs, f"tx_{cat}_{a['id']}")
+            st.divider()
             file_rows_ui(subf, f"tf_{a['id']}", can_delete=True, show_student=True)
         else:
             st.caption(tx("Chưa có học sinh nào nộp tệp.", "No student has submitted a file yet."))
@@ -10610,7 +11558,14 @@ def _teacher_view_lookup(name, h):
             d = json.loads(cr.read_result(cur_auth(), name, p["rid"]) or "null")
         except (OSError, ValueError, cr.Denied):
             d = None
-    if isinstance(d, dict) and d.get("thumb"):
+    _shown = False
+    if p.get("fid"):   # ảnh gốc (đã nén nhẹ) trong kho ảnh viết tay
+        try:
+            st.image(cr.read_hw_photo(cur_auth(), p["fid"])[1], caption=tx("Ảnh học sinh chụp hoặc tải lên", "Photo the student took or uploaded"), width=520)
+            _shown = True
+        except (OSError, cr.Denied):
+            pass
+    if not _shown and isinstance(d, dict) and d.get("thumb"):
         try:
             st.image(base64.b64decode(d["thumb"]), caption=tx("Ảnh học sinh chụp hoặc tải lên", "Photo the student took or uploaded"), width=360)
         except Exception:
@@ -10833,7 +11788,7 @@ def organic_dialog():
     rows = "".join(f"<tr><td><b>{a}</b></td><td>{b}</td><td>{_sub(c)}</td><td>{_sub(d)}</td></tr>" for a, b, c, d in ORG_ROWS)
     st.markdown('<div class="reftbl"><table><thead><tr><th>Loại hợp chất</th><th>Công thức chung</th><th>Nhóm chức / đặc điểm</th><th>Ví dụ</th></tr></thead>'
                 f'<tbody>{rows}</tbody></table></div>', unsafe_allow_html=True)
-    st.markdown("**Độ bất bão hòa:** k = (2C + 2 + N − H − X) / 2, trong đó X là tổng số nguyên tử halogen. "
+    st.markdown("**Độ bất bão hòa:** k = (2C + 2 + N + P − H − X) / 2, trong đó X là tổng số nguyên tử halogen (hợp chất CxHyOz: k = (2x + 2 − y) / 2). "
                 "k bằng tổng số vòng và số liên kết π (một liên kết đôi tính 1, một liên kết ba tính 2).")
     st.caption("Các chất đồng đẳng hơn kém nhau một hoặc nhiều nhóm CH2.")
     st.button("Mở công cụ Công thức cấu tạo", key="org_open", on_click=go, args=(STRUCT,))
@@ -11359,6 +12314,60 @@ def render_3d(smiles, height=430, big=True):
         _dlg_3d(smiles)
 
 
+def _use_bank_structure(smi):
+    try:
+        st.session_state.res = (analyze_smiles(smi), False)
+        st.session_state.pop("_photo_thumb", None)
+    except Exception:
+        st.session_state["_bank_hint_err"] = True
+
+
+def loi_catalog_ui():
+    """Danh mục 60 dạng lỗi vẽ CTCT và cách app phát hiện từng dạng."""
+    with st.expander(tx("📋 Danh mục 60 dạng lỗi vẽ công thức cấu tạo", "📋 The 60 kinds of structure-drawing errors")):
+        st.caption(tx("Cột cuối cho biết app phát hiện dạng lỗi đó bằng cách nào. Dạng \"so với đáp án\" chỉ nhận ra được khi làm bài có đề (chế độ luyện tập/lớp học), vì hình vẽ vẫn có thể là một chất hợp lệ khác.",
+                      "The last part shows how each error is detected. \"Compared with the answer\" needs an exercise with a target structure."))
+        cur = None
+        for code, (ng, mo, cach) in lc.CATALOG.items():
+            if ng != cur:
+                cur = ng
+                st.markdown(f"**{ng}. {lc.nhom_cua(code)}**")
+            st.markdown(f"- Lỗi {code}: {mo} · _{lc.CACH_TEXT[cach]}_")
+
+
+def bank_hint_ui(r):
+    """Cảnh báo/gợi ý từ ngân hàng chất khi cấu trúc đọc từ hình lệch với chất AI gọi tên hoặc khá giống một chất trong ngân hàng."""
+    return   # đã tắt theo yêu cầu: không hiện cảnh báo "giống chất trong ngân hàng nhưng cấu trúc đọc ra khác"
+    gy = r.get("goi_y_bank")
+    if not gy:
+        return
+    gm = Chem.MolFromSmiles(gy.get("smiles", ""))
+    nm = gy["name"]
+    if gy.get("why") == "ten":
+        st.warning(tx(f"⚠️ AI nhận ra đây là **{nm}** (chất trong ngân hàng chất) nhưng cấu trúc đọc từ hình KHÁC cấu trúc chuẩn của {nm}. "
+                      "Nhiều khả năng hình bị đọc sai (thiếu/thừa nguyên tử, sai vị trí N, thiếu nối đôi). Đối chiếu với cấu trúc chuẩn bên dưới.",
+                      f"⚠️ The AI recognised this as **{nm}** (in the substance bank) but the structure read from the image DIFFERS from the standard {nm}. "
+                      "The image was probably misread (missing/extra atoms, wrong N position, missing double bond). Compare with the standard structure below."))
+    elif gy.get("why") == "anh":
+        st.warning(tx(f"⚠️ Hình bạn gửi giống **{nm}** trong ngân hàng chất, nhưng cấu trúc app đọc ra lại KHÁC cấu trúc chuẩn của {nm}. "
+                      "Nhiều khả năng hình bị đọc sai. Đối chiếu với cấu trúc chuẩn bên dưới; nếu đúng là chất này, bấm dùng cấu trúc chuẩn.",
+                      f"⚠️ Your drawing looks like **{nm}** in the substance bank, but the structure read by the app DIFFERS from the standard {nm}. "
+                      "The image was probably misread. Compare with the standard structure below; if it is this substance, use the standard structure."))
+    else:
+        st.info(tx(f"Cấu trúc khá giống **{nm}** trong ngân hàng chất (độ giống {gy.get('sim', 0):.0%}). Đối chiếu bên dưới nếu bạn định vẽ chất này.",
+                   f"This looks similar to **{nm}** in the substance bank ({gy.get('sim', 0):.0%} similar). Compare below if you meant that substance."))
+    if gm is not None:
+        g1, g2 = st.columns([1, 2])
+        with g1:
+            st.image(Draw.MolToImage(gm, size=(260, 200)))
+        with g2:
+            st.code(gy["smiles"], language=None)
+            st.button(tx(f"Dùng cấu trúc chuẩn của {nm}", f"Use the standard {nm}"), key="bank_use_" + hashlib.md5(gy["smiles"].encode()).hexdigest()[:8],
+                      on_click=_use_bank_structure, args=(gy["smiles"],))
+    if st.session_state.pop("_bank_hint_err", False):
+        st.error(tx("AI đang bận, hãy thử lại sau.", "The AI is busy, please try again."))
+
+
 def structure_result(r, from_img):
     """Thẻ kết quả + khung kiểm chứng của tab Công thức cấu tạo (số liệu tính bằng RDKit)."""
     smiles = (r.get("smiles") or "").strip()
@@ -11381,6 +12390,14 @@ def structure_result(r, from_img):
         if common:
             sounds.append((f"Tên thường: {common}", common, "vi-VN"))
     speak_buttons(sounds)
+    for _k in (r.get("canh_bao_vong") or []):
+        if _k == "pyridin":
+            st.warning(tx("⚠️ Vòng 6 cạnh có N này chỉ có **2 nối đôi** trong vòng. Vòng pyridin vẽ đủ phải có **3 nối đôi**, nên có thể AI đọc thiếu một nối đôi (công thức sẽ dư 2 H). Nếu em đã vẽ đủ 3 nối đôi, hãy chụp lại rõ hơn hoặc nhập SMILES.",
+                          "⚠️ This 6-membered ring with N has only **2 double bonds**. A fully drawn pyridine ring has **3**, so the AI may have missed one (the formula will show 2 extra H). If you drew all 3, retake the photo more clearly or enter the SMILES."))
+        else:
+            st.warning(tx("⚠️ Vòng 6 cạnh này chỉ có **2 nối đôi** trong vòng. Vòng benzen vẽ đủ phải có **3 nối đôi**, nên có thể AI đọc thiếu một nối đôi. Nếu em cố ý vẽ xiclohexađien thì bỏ qua cảnh báo này.",
+                          "⚠️ This 6-membered ring has only **2 double bonds**. A fully drawn benzene ring has **3**, so the AI may have missed one. Ignore this if you meant cyclohexadiene."))
+    bank_hint_ui(r)
     a, b = st.columns([1, 1.5], gap="medium")
     with a:
         st.markdown('<div class="molbox">', unsafe_allow_html=True)
@@ -11399,6 +12416,7 @@ def structure_result(r, from_img):
         st.markdown(f'<div class="conf">{html.escape(tx("Độ tin cậy nhận dạng ảnh", "Image recognition confidence"))}: <b>{round(max(0.0, min(1.0, float(r["do_tin_cay"]))) * 100)}%</b></div>', unsafe_allow_html=True)
     with st.expander(tx("Xem đầy đủ tính chất", "Show all properties")):
         render_props(r)
+    st.caption("build: bank-v3 · " + ("⚠️ ngân hàng chất lỗi: " + st.session_state["_bank_err"] if st.session_state.get("_bank_err") else "ngân hàng chất OK"))
 
 
 
@@ -11979,7 +12997,7 @@ def _auth_form():
         tmode = st.radio(tx("Bạn đã có mã giáo viên chưa?", "Do you have a teacher code?"), ["login", "register"], horizontal=True, key="au_tmode",
                          format_func=lambda m: tx("Đã có mã", "I have a code") if m == "login" else tx("Chưa có mã, tạo mã", "No code yet, create one"))
         if tmode == "login":
-            tlname = st.text_input(tx("Họ và tên giáo viên", "Teacher's full name"), key="au_tlname", max_chars=40, placeholder=tx("Nguyễn Thị Lan", "Your full name"))
+            tlname = st.text_input(tx("Họ và tên giáo viên", "Teacher's full name"), key="au_tlname", max_chars=40)
             tcode = st.text_input(tx("Mã giáo viên", "Teacher code"), type=ptype, key="au_tcode")
             if st.button(tx("Đăng nhập giáo viên", "Teacher log in"), type="primary", key="au_go_t"):
                 err = submit_teacher_auth(tlname, tcode)
@@ -11988,7 +13006,7 @@ def _auth_form():
                 else:
                     st.rerun()
             return
-        tname = st.text_input(tx("Họ và tên giáo viên", "Teacher's full name"), key="au_tname", max_chars=40, placeholder=tx("Nguyễn Thị Lan", "Your full name"))
+        tname = st.text_input(tx("Họ và tên giáo viên", "Teacher's full name"), key="au_tname", max_chars=40)
         if st.button(tx("🎲 Tạo mã ngẫu nhiên", "🎲 Generate a random code"), key="au_gen_t"):
             g = cr.gen_teacher_code()
             st.session_state["au_tnew"] = g
@@ -12011,8 +13029,8 @@ def _auth_form():
         return
     mode = st.radio(tx("Bạn đã có tài khoản chưa?", "Do you have an account?"), ["login", "register"], horizontal=True, key="au_mode",
                     format_func=lambda m: tx("Đã có tài khoản", "I have an account") if m == "login" else tx("Đăng ký lần đầu", "First time here"))
-    code = st.text_input(tx("Mã lớp (giáo viên cung cấp)", "Class code (from your teacher)"), key="au_code", max_chars=20, placeholder="10A1")
-    name = st.text_input(tx("Họ và tên", "Full name"), key="au_name", max_chars=40, placeholder=tx("Nguyễn Văn An", "Your full name"))
+    code = st.text_input(tx("Mã lớp (giáo viên cung cấp)", "Class code (from your teacher)"), key="au_code", max_chars=20)
+    name = st.text_input(tx("Họ và tên", "Full name"), key="au_name", max_chars=40)
     pin = st.text_input(tx("PIN cá nhân (4-12 ký tự)", "Personal PIN (4-12 characters)"), type=ptype, key="au_pin", max_chars=12)
     pin2 = ""
     if mode == "register":
@@ -12148,8 +13166,26 @@ with st.sidebar:
     st.selectbox("🖥️ " + tx("Giao diện", "Layout"), _ui_opts, key=_ui_wk,
                  on_change=lambda k=_ui_wk: st.session_state.__setitem__("_ui_pref", st.session_state[k]),
                  format_func=lambda v: {"auto": tx("Tự động", "Auto"), "desktop": tx("💻 Máy tính", "💻 Computer"), "phone": tx("📱 Điện thoại", "📱 Phone")}[v])
+if _VP_CMP is not None:                                     # đo màn hình thật để chế độ "Tự động" đúng
+    with st.sidebar:
+        _vp_val = _VP_CMP(key="vp_detect", default=None)
+    if _vp_val in ("phone", "desktop"):
+        st.session_state["_vp"] = _vp_val
 if _ui_mode() == "phone":                                   # giao diện điện thoại: chữ/nút to, lề gọn, áp dụng cho cả app
     st.markdown(_PHONE_CSS, unsafe_allow_html=True)
+# Chế độ Điện thoại trên màn hình rộng: tự thu thanh bên lại như trên điện thoại (một lần mỗi khi chuyển chế độ); về lại Máy tính thì mở ra
+components.html("""<script>(function(){const w=window.parent,d=w.document,ph=%s;
+if(ph&&!w.__chemPhone){w.__chemPhone=true;if(w.innerWidth>640){setTimeout(function(){const b=d.querySelector('[data-testid="stSidebarCollapseButton"] button');if(b)b.click();},700);}}
+else if(!ph&&w.__chemPhone){w.__chemPhone=false;if(w.innerWidth>640){setTimeout(function(){const b=d.querySelector('[data-testid="stExpandSidebarButton"]');if(b)b.click();},700);}}
+})();</script>""" % ("true" if _ui_mode() == "phone" else "false"), height=0)
+
+def pick_lang(code):
+    st.session_state["lang"] = code
+
+
+with st.popover("🌐 " + i18n.LANG_NAMES[i18n.lang()]):
+    for _c in i18n.LANGS:
+        st.button(i18n.LANG_NAMES[_c], key="toplang_" + _c, on_click=pick_lang, args=(_c,), type="primary" if _c == i18n.lang() else "secondary", width="stretch")
 
 # Trên điện thoại: tự đóng thanh bên sau khi chọn một mục (mã chạy trong trang chính để không bị hủy khi làm mới)
 components.html("""<script>
